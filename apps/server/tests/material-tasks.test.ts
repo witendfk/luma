@@ -10,11 +10,14 @@ const run = { id: 'r', userMessageId: 'u', subjectRevisionId: 'v1', taskFrame: {
 const job = { id: 'j', type: 'lesson', runId: 'r', subjectRevisionId: 'v1', status: 'running', step: '复核图文', resultArtifactId: null as string | null, retryOfJobId: null as string | null, payload: { target: '斜率的含义' }, error: null as unknown };
 const artifact = { id: 'a', type: 'lesson', publishStatus: 'published', content: { lesson: { title: '斜率为什么表示变化快慢', sections: [{ heading: '横向一步与纵向变化', body: 'PRIVATE_BODY' }] } } };
 
-test('主动图解目标保留来源和依据，不因此授权练习或完整答案', () => {
-  const plan = { learningIntent: 'none', memories: [], goals: [{ type: 'lesson', source: 'teaching_decision', reason: '学生无法建立斜率与变化的关系', target: '用直线图说明斜率' }], solutionRequested: false };
-  assert.equal(turnPlanSchema.parse(plan).goals[0]?.source, 'teaching_decision');
-  assert.equal(turnPlanSchema.safeParse({ ...plan, goals: [{ type: 'lesson', source: 'teaching_decision' }] }).success, false);
-  assert.equal(turnPlanSchema.safeParse({ ...plan, goals: [{ type: 'practice', source: 'teaching_decision', reason: '随便出题' }] }).success, false);
+test('规划拒绝自主图解，学生明确请求须保留原话，同意建议须有来源', () => {
+  const plan = { learningIntent: 'none', memories: [], goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '请用图解释', target: '斜率' }], solutionRequested: false };
+  assert.equal(turnPlanSchema.parse(plan).goals[0]?.source, 'student_request');
+  for (const goal of [
+    { type: 'lesson', source: 'teaching_decision', reason: '需要图解' },
+    { type: 'lesson', source: 'student_request' },
+    { type: 'lesson', source: 'student_request', requestKind: 'accept_offer', studentQuote: '好' },
+  ]) assert.equal(turnPlanSchema.safeParse({ ...plan, goals: [goal] }).success, false);
 });
 
 test('生成卡原位转为成果卡，仅投影标题和章节摘要', () => {

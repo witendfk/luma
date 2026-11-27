@@ -11,13 +11,14 @@ export const useConversationStore = defineStore('conversation', () => {
   const currentId = ref<string | null>(null);
   const title = ref('');
   const archivedAt = ref<string | null>(null);
-  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reply?: TeachingReply; runId?: string | null; incomplete?: boolean }>>([]);
+  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reply?: TeachingReply; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent }>>([]);
   const subject = ref<api.SubjectView | null>(null);
   const recognition = ref<import('@luma/shared').RecognitionView | null>(null);
   const subjects = ref<LearningSubjectView[]>([]);
   const activeSubjectId = ref<string | null>(null);
   const progress = ref<ProgressView | null>(null);
   const learningRoute = ref<import('@luma/shared').LearningRouteView | null>(null);
+  const completedLearning = ref<import('@luma/shared').LearningCompletedEvent | null>(null);
   const updatingRoute = ref(false);
   const learnAll = ref(false);
   const switchingSubject = ref(false);
@@ -43,6 +44,7 @@ export const useConversationStore = defineStore('conversation', () => {
   let messageVersion = 0;
   let subjectVersion = 0;
   let polling: ReturnType<typeof setTimeout> | undefined;
+  let materialPolling: ReturnType<typeof setTimeout> | undefined;
 
   function applySummary(item: api.ConversationSummary): void {
     if (item.id !== currentId.value) return;
@@ -53,7 +55,7 @@ export const useConversationStore = defineStore('conversation', () => {
   function stopStream(): void {
     streamHandle?.abort();
     streamHandle = null;
-    clearTimeout(polling);
+    clearTimeout(polling); clearTimeout(materialPolling);
     generating.value = false;
     reconnecting.value = false;
   }
@@ -74,7 +76,7 @@ export const useConversationStore = defineStore('conversation', () => {
     messages.value = [];
     subject.value = null;
     recognition.value = null;
-    learningRoute.value = null; updatingRoute.value = false;
+    learningRoute.value = null; completedLearning.value = null; updatingRoute.value = false;
     subjects.value = []; activeSubjectId.value = null; progress.value = null; learnAll.value = false; switchingSubject.value = false;
     artifacts.value = [];
     lessonJob.value = null;
@@ -109,6 +111,7 @@ export const useConversationStore = defineStore('conversation', () => {
     artifacts.value = detail.artifacts;
     lessonJob.value = detail.lessonJob ?? null;
     materialTasks.value = detail.materialTasks ?? [];
+    scheduleMaterialPoll(version, session);
     stage.value = detail.progress?.stage ?? 'clarifying';
     if (detail.activeRun && !generating.value) {
       waitingJob.value = true;
@@ -128,12 +131,25 @@ export const useConversationStore = defineStore('conversation', () => {
     if (history && revision === messageVersion) messages.value = history.items.map((message) => ({
       id: message.id, runId: message.runId, role: message.role, incomplete: message.status === 'incomplete',
       reply: (message.content as { reply?: TeachingReply }).reply,
+      completion: (message.content as { learningCompletion?: import('@luma/shared').LearningCompletedEvent }).learningCompletion,
       text: ((message.content as { blocks?: Array<{ type: string; text?: string }> }).blocks ?? [])
         .filter((block) => block.type === 'text').map((block) => block.text ?? '').join('\n'),
     })).map((message) => {
       const partial = !generating.value && message.incomplete && local.find((m) => m.incomplete && m.runId === message.runId && m.role === message.role);
       return partial && partial.text.length > message.text.length && partial.text.startsWith(message.text) ? { ...message, text: partial.text } : message;
     });
+  }
+
+  // A completion image runs independently of the teaching run and must not lock the composer.
+  function scheduleMaterialPoll(version: number, session: number): void {
+    clearTimeout(materialPolling);
+    if (!materialTasks.value.some((t) => t.type === 'summary_card' && ['queued', 'running'].includes(t.status))) return;
+    materialPolling = setTimeout(async () => {
+      if (version !== openVersion || session !== sessionVersion()) return;
+      try { await refresh(false); } catch {
+        if (version === openVersion && session === sessionVersion()) scheduleMaterialPoll(version, session);
+      }
+    }, 2000);
   }
 
   async function open(id: string): Promise<void> {
@@ -216,6 +232,7 @@ export const useConversationStore = defineStore('conversation', () => {
           if (last?.role === 'user' && !last.runId) last.runId = event.runId;
         }
         if (event.type === 'route.updated') applyLearningRoute(event.route);
+        if (event.type === 'learning.completed' && event.subjectRevisionId === subject.value?.id) completedLearning.value = event;
         if (event.type === 'text.reset') {
           const last = messages.value[messages.value.length - 1];
           if (last?.role === 'assistant' && last.runId === event.runId && last.incomplete) messages.value.pop();
@@ -333,7 +350,7 @@ export const useConversationStore = defineStore('conversation', () => {
       if (session !== sessionVersion() || currentId.value !== id || version !== openVersion) return;
       openVersion += 1; version = openVersion; messageVersion += 1; stopStream();
       subject.value = detail.subject; subjects.value = detail.subjects;
-      learningRoute.value = detail.learningRoute ?? null;
+      learningRoute.value = detail.learningRoute ?? null; completedLearning.value = null;
       activeSubjectId.value = detail.conversation.activeSubjectId ?? null; progress.value = detail.progress;
       learnAll.value = detail.conversation.learnAll ?? false; stage.value = detail.progress?.stage ?? 'clarifying';
       artifacts.value = detail.artifacts; messages.value = []; error.value = ''; currentRunId.value = null; retryRunId.value = null; lastTurn = null;
@@ -406,6 +423,6 @@ export const useConversationStore = defineStore('conversation', () => {
     } finally { if (version === openVersion && session === sessionVersion()) updatingRoute.value = false; }
   }
 
-  return { recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
+  return { completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
     stopping, reset, open, refresh, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
 });

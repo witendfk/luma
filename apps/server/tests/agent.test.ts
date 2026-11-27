@@ -125,7 +125,7 @@ test('后续出现混用调用时撤回未完成正文，不作为完整回复',
 });
 
 test('目标记录是单步控制调用，允许组合目标且不夹带教学', async () => {
-  const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { learningIntent: 'none', goals: [{ type: 'lesson' }, { type: 'practice', count: 2 }], solutionRequested: false, memories: [] } }], 2),
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { learningIntent: 'none', goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '请用图讲并出两题' }, { type: 'practice', count: 2 }], solutionRequested: false, memories: [] } }], 2),
     system: 'test', messages: [{ role: 'user', content: '讲解后出两道题' }], tools: nativeToolSet(true), purpose: 'test' });
   assert.equal(step.kind, 'plan'); if (step.kind === 'plan') assert.deepEqual(step.plan.goals.map((g) => g.type), ['lesson', 'practice']);
 });
@@ -161,4 +161,18 @@ test('规划同步返回带原话的记忆候选，不遗漏字段也不将内�
   const invalid = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { goals: [], solutionRequested: false } }], 1),
     system: 'test', messages: [{ role: 'user', content: '请只用数轴' }], tools: nativeToolSet(true), purpose: 'test' });
   assert.equal(invalid.kind, 'issue');
+});
+
+
+test('图文建议保持正文流式，仅保存建议；未展示的问题或非等待状态拒绝', async () => {
+  const question = '要不要用图看一下交叉项？';
+  for (const [disposition, text, valid] of [['wait_user', question, true], ['finish', question, false], ['wait_user', '继续思考', false]] as const) {
+    let visible = '';
+    const lessonOffer = { target: '交叉项来源', question };
+    const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition, content: [{ type: 'paragraph', text }], lessonOffer } }], 1),
+      system: 'test', messages: [{ role: 'user', content: '中间项还是不懂' }], tools: nativeToolSet(), purpose: 'test', onText: async (delta) => { visible += delta; } });
+    assert.equal(step.kind, valid ? 'respond' : 'issue');
+    if (step.kind === 'respond') { assert.deepEqual(step.lessonOffer, lessonOffer); assert.equal(visible, question); }
+    assert.doesNotMatch(visible, /lessonOffer|target/);
+  }
 });

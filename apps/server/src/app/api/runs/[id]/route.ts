@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { db } from '../../../../lib/db';
-import { notFound } from '../../../../lib/errors';
+import { notFound, publicRunError } from '../../../../lib/errors';
 import { json, requireUser, withRoute } from '../../../../lib/http';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +12,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const { id } = await params;
     const run = await db.agentRun.findFirst({ where: { id, conversation: { userId } }, select: { id: true, status: true, error: true } });
     if (!run) throw notFound('运行');
-    return json(run);
+    return json({ ...run, error: publicRunError(run.error) });
   });
 }

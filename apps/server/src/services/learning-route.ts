@@ -19,6 +19,9 @@ function requireFact(condition: unknown, message: string): asserts condition {
   if (!condition) throw new LearningUpdateError(message);
 }
 function quoted(text: string, quote: string) { return Boolean(quote.trim()) && text.includes(quote); }
+export function isScopeConfirmation(text: string): boolean {
+  return ['内容已核对，请继续解答我原来的问题', '范围已核对，请生成图文讲解'].includes(text.trim());
+}
 
 /** Keep a stable focus even when another node still needs review. Never erase its evidence. */
 function nextNode(route: Route, excluding?: string): string | null {
@@ -158,7 +161,21 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
   }
   requireFact(!input.policy.allowSolution, '完整解析回合不创建/通过独立理解验证');
   if (update.action === 'create') {
-    requireFact(quoted(text, update.goalQuote), '学习目标必须引用学生当前请求，不能擅自扩展课程');
+    let goalSource = source;
+    // A confirmation click resumes the student's original scope; its generated button text
+    // must not replace the original learning request as the only admissible goal evidence.
+    if (!quoted(text, update.goalQuote) && isScopeConfirmation(text)) {
+      const revision = await tx.subjectRevision.findFirst({ where: { id: input.revisionId, conversationId: input.conversationId, confirmedAt: { not: null } } });
+      const originalText = (revision?.content as { text?: string } | null)?.text ?? '';
+      if (quoted(originalText, update.goalQuote)) {
+        const candidates = await tx.message.findMany({ where: { conversationId: input.conversationId,
+          subjectRevisionId: input.revisionId, role: 'user', status: 'complete', createdAt: { lte: source.createdAt } },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        const original = candidates.find((candidate) => textOf(candidate.content).includes(originalText));
+        if (original) goalSource = original;
+      }
+    }
+    requireFact(quoted(textOf(goalSource.content), update.goalQuote), '学习目标必须引用学生当前请求或本次确认的原始提问，不能擅自扩展课程');
     const keys = update.nodes.map((n) => n.key);
     requireFact(new Set(keys).size === keys.length, '学习节点key重复');
     update.nodes.forEach((node, i) => requireFact(node.prerequisites.every((key) => keys.slice(0, i).includes(key)), '前置节点必须属于本路线且排在当前节点之前'));
@@ -169,7 +186,7 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
         changes: { status: 'ended', reason: 'goal_changed', quote: update.goalQuote } } });
     }
     route = await tx.learningRoute.create({ data: { subjectRevisionId: input.revisionId, goal: update.goal,
-      sourceRunId: input.runId, sourceMessageId: source.id, sourceQuote: update.goalQuote,
+      sourceRunId: input.runId, sourceMessageId: goalSource.id, sourceQuote: update.goalQuote,
       contentProfileId: input.profile.id, contentProfileVersion: input.profile.version,
       nodes: { create: update.nodes.map((n, i) => ({ key: n.key, objective: n.objective, position: i,
         prerequisites: n.prerequisites, status: i === 0 ? 'learning' : 'pending', passCriteria: n.criteria as Prisma.InputJsonValue })) } }, include });

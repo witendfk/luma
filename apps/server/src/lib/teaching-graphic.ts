@@ -27,8 +27,8 @@ export function graphicSvg(input: TeachingGraphic): string {
   let content = '';
   if (g.kind === 'quadratic') {
     const b = g.bounds, vx = -g.b / (2 * g.a), vy = g.a * vx * vx + g.b * vx + g.c;
-    if (vx <= b.xMin || vx >= b.xMax || vy <= b.yMin || vy >= b.yMax) throw new Error('绘图范围必须包含顶点');
-    if (b.xMin >= 0 || b.xMax <= 0 || b.yMin >= 0 || b.yMax <= 0) throw new Error('绘图范围必须包含坐标轴');
+    if (vx <= b.xMin || vx >= b.xMax || vy <= b.yMin || vy >= b.yMax) throw new Error('绘图视窗须在顶点四周留白：xMin<顶点x<xMax且yMin<顶点y<yMax；视窗不是函数定义域');
+    if (b.xMin > 0 || b.xMax < 0 || b.yMin > 0 || b.yMax < 0) throw new Error('绘图视窗须包含坐标轴：xMin<=0<=xMax且yMin<=0<=yMax；视窗不是函数定义域');
     const left = 64, top = 38, right = 590, bottom = 404;
     const px = (x: number) => left + (x - b.xMin) / (b.xMax - b.xMin) * (right - left);
     const py = (y: number) => bottom - (y - b.yMin) / (b.yMax - b.yMin) * (bottom - top);

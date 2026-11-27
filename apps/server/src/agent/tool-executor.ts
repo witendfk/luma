@@ -1,3 +1,5 @@
+import { ApiError } from '../lib/errors';
+import { createSummaryCardJob } from '../services/summary-card';
 import { db } from '../lib/db';
 import { withActiveRun, RunStoppedError } from './run-guard';
 import { env } from '../lib/env';
@@ -103,7 +105,7 @@ async function executeOne(
         kind: 'deferred',
         jobId: row.jobId,
         artifactId: null,
-        artifactType: toolName === 'createLesson' ? 'lesson' : 'exercise_set',
+        artifactType: toolName === 'createLesson' ? 'lesson' : toolName === 'createSummaryCard' ? 'summary_card' : 'exercise_set',
       };
     }
   }
@@ -147,6 +149,8 @@ async function executeOne(
           note: '仅confirmed步骤可作纠错依据；未确认转写只能邀请核对' } };
       } else outcome = { kind: 'result', value: { ok: true, content: revision!.content, subquestions: revision!.subquestions,
         confirmed: Boolean(revision!.confirmedAt), note: '此为GPT已保存转写；未核对前只澄清、不解题' } };
+    } else if (toolName === 'createSummaryCard') {
+      outcome = await createSummaryCardJob(ctx);
     } else if (toolName === 'createLesson' || toolName === 'createPractice') {
       outcome = await createMaterialJob(ctx, toolName, parsed.data as Record<string, unknown>);
     } else {
@@ -167,7 +171,7 @@ async function executeOne(
     return outcome;
   } catch (err) {
     if (err instanceof RunStoppedError) throw err;
-    const error = { code: 'TOOL_ERROR', retryable: true, message: err instanceof Error ? err.message : '工具执行异常' };
+    const error = err instanceof ApiError ? { code: err.code, retryable: err.retryable, message: err.message } : { code: 'TOOL_ERROR', retryable: true, message: err instanceof Error ? err.message : '工具执行异常' };
     await markExecution(ctx.runId, toolCallId, 'failed', error);
     return { kind: 'error', ...error };
   }
@@ -329,6 +333,9 @@ async function createMaterialJob(
   if (frame.conditionCorrection || frame.readback?.status === 'pending') return { kind: 'error', code: 'EVIDENCE_REQUIRED', message: '先回读历史依据或澄清/确认更正条件，再生成材料', retryable: false };
   const goal = frame.goals.find((g) => g.type === goalType);
   if (!goal) return { kind: 'error', code: 'NOT_REQUESTED', message: '本轮尚未规划这种材料目标，不能跳过教学决策', retryable: false };
+  if (toolName === 'createLesson' && !goal.completedArtifactId && frame.action !== 'generate_lesson' && !goal.consent) {
+    return { kind: 'error', code: 'NOT_REQUESTED', message: '尚无学生图文请求或同意，请先建议并等待学生决定；教学判断不能直接生成讲义', retryable: false };
+  }
   if (goal.completedArtifactId) return { kind: 'result', value: { ok: true, artifactId: goal.completedArtifactId, type: toolName === 'createLesson' ? 'lesson' : 'exercise_set', status: 'published' } };
   if (toolName === 'createLesson' && goal.reuseArtifactId) {
     if (ctx.policy.focus.sectionId || input.sectionRef) return { kind: 'error', code: 'INVALID_INPUT', message: '局部改写必须生成新版本，不能直接复用旧段落', retryable: false };
@@ -424,7 +431,7 @@ async function checkDeferredJob(jobId: string, toolName: string): Promise<ToolOu
     const artifact = await db.artifact.findUnique({ where: { id: job.resultArtifactId } });
     return {
       kind: 'result',
-      value: { ok: true, artifactId: job.resultArtifactId, status: artifact?.publishStatus ?? 'published', type: toolName === 'createLesson' ? 'lesson' : 'exercise_set' },
+      value: { ok: true, artifactId: job.resultArtifactId, status: artifact?.publishStatus ?? 'published', type: toolName === 'createLesson' ? 'lesson' : toolName === 'createSummaryCard' ? 'summary_card' : 'exercise_set' },
     };
   }
   if (job.status === 'failed') {

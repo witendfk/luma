@@ -52,6 +52,7 @@ export const ArtifactType = {
   lesson: 'lesson',
   /** 题组（同类练习） */
   exercise_set: 'exercise_set',
+  summary_card: 'summary_card',
 } as const;
 export type ArtifactType = (typeof ArtifactType)[keyof typeof ArtifactType];
 
@@ -99,6 +100,7 @@ export const ExplicitAction = {
   show_solution: 'show_solution',
   generate_lesson: 'generate_lesson',
   generate_practice: 'generate_practice',
+  generate_summary_card: 'generate_summary_card',
   followup: 'followup',
   change_example: 'change_example',
 } as const;

@@ -45,7 +45,7 @@ export const ArtifactUpdatedEvent = z.object({
   subjectRevisionId: z.string(),
   runId: RunId,
   artifactId: z.string(),
-  artifactType: z.enum([ArtifactType.lesson, ArtifactType.exercise_set]),
+  artifactType: z.enum([ArtifactType.lesson, ArtifactType.exercise_set, ArtifactType.summary_card]),
   status: z.enum([PublishStatus.generating, PublishStatus.published, PublishStatus.failed]),
 });
 
@@ -71,7 +71,7 @@ export const JobCreatedEvent = z.object({
   runId: RunId,
   jobId: z.string(),
   artifactId: z.string().nullable(),
-  artifactType: z.enum([ArtifactType.lesson, ArtifactType.exercise_set]).nullable(),
+  artifactType: z.enum([ArtifactType.lesson, ArtifactType.exercise_set, ArtifactType.summary_card]).nullable(),
 });
 
 /** 学习对象已保存/更新（设计文档 §10 编排补充契约） */
@@ -99,8 +99,15 @@ export const RunCancelledEvent = z.object({
   runId: RunId,
 });
 
+export const LearningCompletedEvent = z.object({
+  type: z.literal('learning.completed'), id: z.string(), runId: RunId, subjectRevisionId: z.string(),
+  routeId: z.string(), nodeId: z.string(), objective: z.string(), routeCompleted: z.boolean(), jobId: z.string(),
+});
+export type LearningCompletedEvent = z.infer<typeof LearningCompletedEvent>;
+
 export const StreamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('route.updated'), runId: RunId, route: LearningRouteSnapshot }),
+  LearningCompletedEvent,
   RunStartedEvent,
   TextDeltaEvent,
   TextResetEvent,

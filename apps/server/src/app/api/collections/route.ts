@@ -7,7 +7,7 @@ import { json, requireUser, withRoute } from '../../../lib/http';
 export const dynamic = 'force-dynamic';
 
 const QuerySchema = z.object({
-  view: z.enum(['all', 'question', 'knowledge']).optional(),
+  view: z.enum(['all', 'question', 'knowledge', 'lesson', 'practice']).optional(),
   keyword: z.string().max(60).optional(),
   reviewStatus: z.nativeEnum(ReviewStatus).optional(),
   cursor: z.string().optional(),

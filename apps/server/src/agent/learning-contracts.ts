@@ -51,6 +51,7 @@ export const LearningAssistance = z.enum(['none', 'hint', 'explanation', 'soluti
 export function validateLearningIntent(frame: TaskFrame, policy: TurnPolicy, update?: LearningUpdate) {
   const eligible = policy.subjectConfirmed && frame.contentProfile?.id === 'math' && !policy.allowSolution
     && !policy.focus.attemptId && !policy.focus.sectionId;
+  if (frame.goals.some((goal) => goal.failure)) return null;
   if (eligible && frame.learningIntent === 'start' && update?.action !== 'create') {
     return { ok: false as const, message: '本轮已规划开始连续伴学，但未提交学习路线。请在respond.learning中提交create候选：引用本轮学生原话goalQuote，设置少量有明确目标和可观察criteria的节点。讲义或正文安排不能替代路线；已有路线则按学习数据续学，不重复创建。' };
   }

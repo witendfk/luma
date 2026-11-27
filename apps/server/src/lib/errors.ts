@@ -42,3 +42,12 @@ export function toApiError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
   return new ApiError(ErrorCode.INTERNAL, '服务内部错误', 500);
 }
+
+/** Also applied when reading historical failed runs; internal correction details stay server-side. */
+export function publicRunError<T>(error: T): T {
+  if (!error || typeof error !== 'object') return error;
+  const value = error as { code?: string; message?: string };
+  return value.code?.startsWith('PROTOCOL')
+    ? { ...error, message: '这次教学状态没有保存成功，请点击“重新生成这次回复”再试。' }
+    : error;
+}

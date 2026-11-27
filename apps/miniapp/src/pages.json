@@ -17,6 +17,10 @@
       "style": { "navigationBarTitleText": "图文讲解", "disableScroll": true }
     },
     {
+      "path": "pages/summary-card/index",
+      "style": { "navigationBarTitleText": "知识手记", "disableScroll": true }
+    },
+    {
       "path": "pages/practice/index",
       "style": { "navigationBarTitleText": "练习", "disableScroll": true }
     },

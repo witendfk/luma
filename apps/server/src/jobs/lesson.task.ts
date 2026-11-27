@@ -4,18 +4,23 @@ import { db } from '../lib/db';
 import { env, hasModelCredentials } from '../lib/env';
 import { ApiError, notImplemented } from '../lib/errors';
 import { extractJson, generateJson } from '../lib/model';
-import { loadTeachingReviewPrompt, loadTeachingTaskPrompt } from '../agent/prompts';
+import { loadTeachingTaskPrompt } from '../agent/prompts';
 import { requireMaterialProfile } from '../agent/content-profile';
-import { parseReview } from './review';
 import { graphicSvg, renderGraphic } from '../lib/teaching-graphic';
 import { JobLeaseLostError, publishArtifact, touchJob, type JobLease } from './shared';
-import { LessonSource, applyLessonPatch, applyLessonRepair } from './lesson-revision';
+import { LessonSource, applyLessonPatch } from './lesson-revision';
+import { ZodError } from 'zod';
 
 export function parseLesson(raw: string): Lesson {
   const lesson = Lesson.parse(extractJson(raw));
-  for (const { content } of lesson.diagrams) {
-    if (!content.graphic) throw new Error('图文讲解必须包含与题意对应的真实示意图');
-    graphicSvg(content.graphic);
+  for (const [i, { content }] of lesson.diagrams.entries()) {
+    try {
+      if (!content.graphic) throw new Error('图文讲解必须包含与题意对应的真实示意图');
+      graphicSvg(content.graphic);
+    } catch (error) {
+      if (error instanceof ZodError) throw error;
+      throw new ZodError([{ code: 'custom', path: ['diagrams', i, 'content', 'graphic'], message: error instanceof Error ? error.message : '图示无法绘制' }]);
+    }
     delete content.figure;
     delete content.figureError;
   }
@@ -65,9 +70,9 @@ export async function lessonTask(lease: JobLease): Promise<void> {
     if (!hasModelCredentials()) throw notImplemented('服务端 GPT 配置');
     await touchJob(lease, '生成讲解正文');
     const reusable = job.retryOfJobId && checkpoint?.step && ['生成教学正文与图解', '检查讲解结构'].includes(checkpoint.step) ? Lesson.safeParse(checkpoint.lesson) : null;
-    let lesson: Lesson = reusable?.success && reusable.data.diagrams.every((d) => d.content.graphic) ? parseLesson(JSON.stringify(reusable.data)) : await body();
+    const lesson: Lesson = reusable?.success && reusable.data.diagrams.every((d) => d.content.graphic) ? parseLesson(JSON.stringify(reusable.data)) : await body();
     async function body() {
-      return generateJson({ trace, purpose: 'lesson_body', formatCorrections: 1, repairBudget,
+      return generateJson({ trace, purpose: 'lesson_body', maxOutputTokens: 10000, formatCorrections: 1, repairBudget,
         onFormatError: async (issues) => { diagnostics.push({ stage: 'format', issues }); await saveCheckpoint('修正讲解格式'); },
         abortSignal: signal, system: await loadTeachingTaskPrompt(source ? 'lesson-revision' : 'lesson', profile),
         prompt: [
@@ -80,31 +85,12 @@ export async function lessonTask(lease: JobLease): Promise<void> {
           ].join('\n'),
         ].filter(Boolean).join('\n'), parse: (raw) => parseLesson(JSON.stringify(source ? applyLessonPatch(source, raw) : extractJson(raw))) });
     }
-    for (let repair = 0; repair <= 1; repair++) {
-      await saveDraft(lesson, '检查讲解结构');
-      const images = await Promise.all(lesson.diagrams.map((d) => renderGraphic(d.content.graphic!)));
-      const review = await generateJson({ trace, purpose: 'lesson_review', abortSignal: signal, system: await loadTeachingReviewPrompt(profile),
-        images,
-        prompt: `检查讲解正文与图解的数学一致性、步骤衔接和题目条件。检查实质问题（包括关键关系缺失、方向/操作不明和标注不可读），不因装饰性偏好要求修复；不把概念解释、正确公式重述或中间计算视为禁用新结论。完整解题答案权限：${Boolean(payload.answerPermission)}。未授权时不得给原题最终答案；允许解释当前卡点所需定义和概念例子，不机械禁止出现零点或示例的数值。按图的xLabel/yLabel及实际系数判断变量，不把概念示例图误认成原函数图。只返回 {"pass":boolean,"issues":["位置及具体修改建议"]}。\n教学依据：${JSON.stringify(payload.evidence ?? null)}\n来源：${payload.subjectText ?? ''}\n目标：${payload.target ?? ''}\n讲义：${JSON.stringify(lesson)}`,
-        parse: parseReview });
-      diagnostics.push({ stage: `review_${repair + 1}`, issues: review.issues });
-      await saveCheckpoint('检查讲解结构');
-      if (review.pass) {
-        await publishArtifact(lease, 'lesson', { lesson } as unknown as Prisma.InputJsonValue);
-        return;
-      }
-      if (repair === 1 || repairBudget.remaining <= 0) {
-        throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '讲解图文一致性复核未通过，本次修正次数已用完；草稿已保留，未发布', 502, true);
-      }
-      repairBudget.remaining--;
-      await touchJob(lease, '修正讲解内容');
-      lesson = await generateJson({ trace, purpose: 'lesson_repair', abortSignal: signal,
-        system: await loadTeachingTaskPrompt('lesson', profile),
-        prompt: `只修复下面列出的实质问题，保留其他内容。输出局部补丁JSON：{"sections":[{"id":"原id","heading":"…","body":"…"}],"diagrams":[{"sectionId":"原id","content":完整替换的该幅Diagram}]}。无需修改的数组为空；不得增删章节/图，不输出整份讲义。配图遵守原有graphic协议；quadratic支持xLabel/yLabel纯文本坐标轴标签（1至12字符），如横轴变量为a就用xLabel="a"，不能只改图注。${source ? `只能修改段落${source.sectionId}及该节原有图。` : ''}\n完整解题答案权限：${Boolean(payload.answerPermission)}。不得在修正中新增未授权的原题最终答案。\n学习来源：${payload.subjectText ?? ''}\n教学依据：${JSON.stringify(payload.evidence ?? null)}\n待修复讲义（数据）：${JSON.stringify(lesson)}\n问题：${JSON.stringify(review.issues)}`,
-        onFormatError: async (issues) => { diagnostics.push({ stage: 'repair_format', issues }); await saveCheckpoint('修正讲解格式失败'); },
-        parse: (raw) => parseLesson(JSON.stringify(applyLessonRepair(lesson, raw, source?.sectionId))),
-      });
-    }
+    await saveDraft(lesson, '检查讲解结构');
+    // Competition minimum: validate and actually render every figure locally.
+    // No second model request or automatic quality-repair loop blocks a valid draft.
+    await Promise.all(lesson.diagrams.map((d) => renderGraphic(d.content.graphic!)));
+    await publishArtifact(lease, 'lesson', { lesson, validation: 'local' } as unknown as Prisma.InputJsonValue);
+
   } catch (err) {
     if (err instanceof JobLeaseLostError) return;
     throw err;

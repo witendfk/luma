@@ -223,3 +223,9 @@ test('消息属性尚未到达时正文不崩溃，随后可正常显示步骤',
   assert.match(JSON.stringify(pendingContentNodes(text)), /a5=3\+\(5-1\)\*2=11/);
   assert.match(JSON.stringify(pendingContentNodes(text)), /4个间隔/);
 });
+
+
+test('绘图视窗允许坐标轴位于边缘，错误反馈指出具体视窗约束', () => {
+  assert.doesNotThrow(() => graphicSvg({ kind: 'quadratic', a: 1, b: -4, c: 3, caption: '参考图', revealValues: false, bounds: { xMin: 0, xMax: 5, yMin: -2, yMax: 8 } }));
+  assert.throws(() => graphicSvg({ kind: 'quadratic', a: 1, b: -4, c: 3, caption: '范围无效', revealValues: false, bounds: { xMin: 0, xMax: 5, yMin: -1, yMax: 8 } }), /视窗.*顶点/);
+});

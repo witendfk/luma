@@ -6,7 +6,7 @@ const props = defineProps<{ task: MaterialTaskView; busy?: boolean; retrying?: b
 defineEmits<{ open: []; retry: []; stop: [] }>();
 const pending = computed(() => ['queued', 'running'].includes(props.task.status));
 const readable = computed(() => props.task.status === 'succeeded' && !!props.task.artifactId);
-const kind = computed(() => props.task.type === 'lesson' ? '图文讲解' : '配套练习');
+const kind = computed(() => props.task.type === 'lesson' ? '图文讲解' : props.task.type === 'summary_card' ? '知识手记' : '配套练习');
 const state = computed(() => props.task.historical ? '历史版本' : ({ queued: '排队中', running: '生成中', succeeded: '已生成', failed: '暂未完成', cancelled: '已停止', superseded: '题目已更新' })[props.task.status]);
 </script>
 
@@ -20,7 +20,7 @@ const state = computed(() => props.task.historical ? '历史版本' : ({ queued:
       <view class="material-meta"><text>{{ kind }}</text><text class="material-state">{{ state }}</text></view>
       <text class="material-title">{{ task.title }}</text>
       <text v-if="task.summary && readable" class="material-summary">{{ task.summary }}</text>
-      <view v-if="readable" class="material-entry"><text>{{ task.type === 'lesson' ? '查看讲解' : '查看练习' }}</text><LumaIcon name="arrow-diagonal" :size="13" /></view>
+      <view v-if="readable" class="material-entry"><text>{{ task.type === 'lesson' ? '查看讲解' : task.type === 'summary_card' ? '查看手记' : '查看练习' }}</text><LumaIcon name="arrow-diagonal" :size="13" /></view>
     </button>
     <view v-else class="material-status"><text>{{ kind }}</text><text class="material-state">{{ state }}</text></view>
     <view v-if="task.status === 'failed'" class="material-detail"><text class="detail-label">{{ task.error?.message || '这次未能完成生成，原对话已保留' }}</text><button v-if="task.jobId && !task.historical && task.error?.retryable" class="material-retry" :class="{ muted: busy || retrying }" :disabled="busy || retrying" @tap="$emit('retry')">{{ retrying ? '正在重试…' : '重试' }}</button></view>

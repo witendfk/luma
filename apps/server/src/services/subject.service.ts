@@ -59,6 +59,7 @@ export const subjectService = {
           currentAttemptId: input.attemptId ?? null, currentExerciseId: input.exerciseId ?? null },
       });
       if (result.count !== 1) throw revisionConflict('学习位置已更新，请刷新后重试');
+      await tx.conversation.update({ where: { id: conversationId }, data: { lastActiveAt: new Date() } });
       if (input.destination === 'reader') await recordRouteReading(tx, revision.id, `${subjectId}:${input.expectedVersion + 1}`);
       return tx.learningProgress.findUniqueOrThrow({ where: { subjectId } });
     });

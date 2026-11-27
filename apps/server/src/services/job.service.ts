@@ -41,7 +41,7 @@ export const jobService = {
         ? {
             code: error.code ?? 'INTERNAL',
             message: error.message ?? '生成失败',
-            retryable: error.retryable ?? false,
+            retryable: error.retryable === true || (job.type === 'summary_card' && error.code === 'MODEL_UNAVAILABLE'),
           }
         : null,
     };
@@ -54,6 +54,8 @@ export const jobService = {
     });
     if (!job) throw notFound('任务');
     if (job.status !== 'failed') throw invalidFormat('仅失败的任务可以重试');
+    const failure = job.error as { retryable?: boolean; code?: string } | null;
+    if (!failure?.retryable && !(job.type === 'summary_card' && failure?.code === 'MODEL_UNAVAILABLE')) throw invalidFormat('该任务需要修正配置或输入后再生成');
 
     const newJob = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id = ${job.conversationId} FOR UPDATE`;
@@ -68,10 +70,17 @@ export const jobService = {
       if (!original) throw invalidFormat('原任务缺少运行记录，请重新生成');
       const originalFrame = taskFrameFrom(original.taskFrame);
       const callId = `retry_${randomUUID()}`;
-      const toolName = job.type === 'lesson' ? 'createLesson' : 'createPractice';
+      const toolName = job.type === 'lesson' ? 'createLesson' : job.type === 'summary_card' ? 'createSummaryCard' : 'createPractice';
       const payload = (job.payload ?? {}) as Record<string, unknown>;
       if (!payload.subjectText) throw invalidFormat('原任务缺少输入快照，请重新生成');
-      const call = { toolCallId: callId, toolName, input: job.type === 'lesson' ? { target: String(payload.target ?? '生成讲义') } : { count: Number(payload.count ?? 2) } };
+      if (job.type === 'summary_card' && payload.trigger === 'verified_understanding') {
+        // Completion summaries are detached background work: retry the image task, never re-run teaching or celebrate again.
+        return tx.generationJob.create({ data: { type: job.type, conversationId: job.conversationId, subjectId: job.subjectId,
+          subjectRevisionId: job.subjectRevisionId, runId: job.runId, status: 'queued', idempotencyKey: `retry:${job.id}`,
+          retryOfJobId: job.id, payload: job.payload as Prisma.InputJsonValue, deadlineAt: new Date(Date.now() + env().JOB_TOTAL_MS),
+          draftCheckpoint: job.draftCheckpoint === null ? Prisma.DbNull : job.draftCheckpoint as Prisma.InputJsonValue } });
+      }
+      const call = { toolCallId: callId, toolName, input: job.type === 'summary_card' ? {} : job.type === 'lesson' ? { target: String(payload.target ?? '生成讲义') } : { count: Number(payload.count ?? 2) } };
       const run = await tx.agentRun.create({ data: {
         conversationId: job.conversationId, subjectId: job.subjectId, subjectRevisionId: job.subjectRevisionId,
         requestId: `retry_${randomUUID()}`, status: 'waiting_job', promptVersion: PROMPT_VERSION,
@@ -79,7 +88,7 @@ export const jobService = {
         deadlineAt: new Date(Date.now() + env().TURN_TOTAL_MS), counters: initialCounters() as unknown as Prisma.InputJsonValue,
         protocol: [userTextMessage('重试刚才失败的材料任务'), assistantToolCallsMessage([call])] as unknown as Prisma.InputJsonValue,
         taskFrame: { ...originalFrame, kind: 'material', planned: true, historyCount: 0,
-          goals: [{ type: job.type === 'lesson' ? 'lesson' : 'practice',
+          goals: [{ type: job.type === 'lesson' ? 'lesson' : job.type === 'summary_card' ? 'summary_card' : 'practice',
             ...(job.type === 'lesson' ? { target: String(payload.target ?? '生成讲义') } : { count: Number(payload.count ?? 2) }) }] } as unknown as Prisma.InputJsonValue,
       } });
       const retry = await tx.generationJob.create({ data: {

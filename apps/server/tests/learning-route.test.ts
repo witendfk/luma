@@ -102,3 +102,11 @@ test('待确认范围与未支持领域分开，旧运行的占位配置也不�
     assert.doesNotMatch(classified, /当前内容尚未配置教学能力/);
   }
 });
+
+
+test('材料失败可以正常说明并等待，不强制在失败回复里新建路线', () => {
+  const frame = { kind: 'material', learningIntent: 'start', contentProfile: MATH_PROFILE,
+    goals: [{ type: 'lesson', failure: true }] } as TaskFrame;
+  const policy = { subjectConfirmed: true, focus: {}, allowSolution: false } as TurnPolicy;
+  assert.equal(validateLearningIntent(frame, policy), null);
+});

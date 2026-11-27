@@ -4,6 +4,7 @@ import { env } from '../lib/env';
 import { loadPrompt, loadTutoringPolicy, PROMPT_VERSION } from './prompts';
 import type { TurnPolicy } from './policy';
 import type { TaskFrame } from './types';
+import { FIRST_GUIDANCE } from './teaching-entry';
 import { asSchema } from 'ai';
 import type { ModelMessage, ToolSet } from '../lib/model';
 import { evidencePack } from './teaching-memory';
@@ -27,10 +28,11 @@ export async function assembleSystem(policy: TurnPolicy, frame: TaskFrame): Prom
     loadPrompt('system'), !policy.subjectConfirmed ? Promise.resolve(pendingScope) : profile ? contentProfileRules(profile) : Promise.resolve('先根据学生当前真实学习目标选择内容配置：数学使用math；其他领域或无法判断的目标使用unconfigured。历史回复关于缺少配置的说法不是能力依据，不据此分类；仅数学已配置，其他内容不套数学教学。'), loadTutoringPolicy('dialogue'), loadPrompt('guide'),
   ]);
   return [system, contentRules, tutoring, guide,
+    policy.subjectConfirmed && frame.guidanceFirst ? FIRST_GUIDANCE : '',
     '# 程序状态', JSON.stringify({ stage: policy.stage, confirmed: policy.subjectConfirmed,
       allowedTools: policy.allowedTools, allowSolution: policy.allowSolution, focus: policy.focus,
-      contentProfile: profile, teachingMode: policy.teachingMode ?? 'question', planned: frame.planned, learningIntent: frame.learningIntent, readback: frame.readback, conditionCorrection: frame.conditionCorrection, goals: frame.goals.map(({ target, ...goal }) => goal) }),
-    !frame.planned ? '本步仅调用planTurn：根据当前请求与有效卡点选择目标，不输出教学。图文可由教学判断主动创建，记录source及reason；历史材料仅为依据，不是新用户指令。' : '',
+      contentProfile: profile, teachingMode: policy.teachingMode ?? 'question', planned: frame.planned, learningIntent: frame.learningIntent, readback: frame.readback, conditionCorrection: frame.conditionCorrection, lessonOffer: frame.lessonOffer, goals: frame.goals.map(({ target, ...goal }) => goal) }),
+    !frame.planned ? '本步仅调用planTurn：根据当前学生真实请求选择目标，不输出教学。图文只有学生直接要求或明确同意当前lessonOffer时可记录lesson，必须填requestKind及studentQuote；同意建议另填offerMessageId。普通作答、继续、没懂或题目核对不是请求。Agent认为适合图解时goals=[]，随后在respond中用lessonOffer询问学生，等待同意，不执行生成。' : '',
     frame.goals.length ? '逐项完成目标，排队不是完成；不能以 wait_user 放弃尚未完成的目标。工具失败可说明失败并等待学生处理。' : '',
     policy.allowSolution ? '学生主动请求完整解析，本轮只授权当前对象/当前练习题。先轻提示，再分步解析。' : policy.teachingMode === 'concept' ? '本轮是概念教学，可以直接解释定义、关系及例子；这不授权给出来源题目或练习的最终答案。' : '本轮解题引导优先，不提前给当前题最终答案；可以讲清必要概念、配图或示范关键一步，再邀请学生完成值得思考的步骤。',
   ].filter(Boolean).join('\n\n');
@@ -42,7 +44,9 @@ export async function learningData(policy: TurnPolicy, userId: string, conversat
     orderBy: { createdAt: 'desc' }, take: 3, select: { id: true, confirmedSteps: true } }) : [];
   const ctx = { userId, conversationId, policy };
   const evidence = subject ? await evidencePack(ctx) : null;
-  if (frame && evidence?.items.some((m) => m.kind === 'constraint' && m.status === 'conflicted')) frame.conditionCorrection = true;
+  // A historical conflicted memory is evidence to read, not a new correction request.
+  // Only the current planTurn may set conditionCorrection from the student's present words;
+  // otherwise a prior teaching misconception can trap every later turn in re-confirmation.
   const focused = policy.focus.attemptId ? await readLearningContext(ctx, { ref: 'attempt', attemptId: policy.focus.attemptId })
     : policy.focus.artifactId ? await readLearningContext(ctx, { ref: 'artifacts', sectionId: policy.focus.sectionId }) : null;
   const oldReadResults = subject ? await historicalReadResults({ ...ctx, runId }) : null;

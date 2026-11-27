@@ -15,6 +15,15 @@ export const artifactService = {
     });
     if (!artifact) throw notFound('学习材料');
 
+    if (artifact.type === 'summary_card') {
+      const card = (artifact.content as { summaryCard?: Record<string, unknown> }).summaryCard;
+      if (artifact.publishStatus !== 'published' || !card?.imageKey || !(card.reviewed === true || (card.engine === 'knowledge-note-minimal-v1' && card.validation === 'local'))) throw invalidFormat('知识手记尚未准备好');
+      const { imageKey: _key, sourceHash: _hash, confirmationMessageId: _confirmation, reviewed: _reviewed, validation: _validation, note: _note, ...content } = card;
+      return { id: artifact.id, type: 'summary_card', version: artifact.version, publishStatus: artifact.publishStatus,
+        conversationId: artifact.conversationId, subjectId: artifact.subjectRevision.subjectId, subjectRevisionId: artifact.subjectRevisionId,
+        content: { summaryCard: content }, imagePath: `/api/artifacts/${artifact.id}/images/0` };
+    }
+
     if (artifact.type === 'lesson') {
       const rawLesson = (artifact.content as { lesson?: { title: string; sections: Array<{ id: string; heading: string; body: string }>; diagrams?: Array<{ sectionId: string; content: unknown }> } }).lesson;
       if (!rawLesson) throw invalidFormat('讲义内容不完整');

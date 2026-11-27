@@ -7,7 +7,8 @@ import { ApiError } from './errors';
 import { partialRespondText } from '../agent/respond-stream';
 import { respondSchema, turnPlanSchema } from '../agent/tools';
 import { estimateTokens } from './token-budget';
-import { ZodError } from 'zod';
+import { ZodError, z } from 'zod';
+import { modelFetch } from './model-fetch';
 
 /**
  * 统一模型调用层（设计文档 §4.10 / §4.14）。
@@ -33,7 +34,7 @@ export type RespondDisposition = 'wait_user' | 'finish';
 
 export type AgentStep =
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; disposition: RespondDisposition; text: string; content?: TeachingReply; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: import('zod').infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: import('zod').infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'issue'; code: string; retryable: boolean; message: string; usage?: TokenUsage };
 
@@ -48,6 +49,8 @@ export interface NextStepOptions {
   mock?: AgentStep;
   /** 用途标记，进入调用记录 */
   purpose: string;
+  /** Server-controlled output allowance for one structured material call. */
+  maxOutputTokens?: number;
   cacheKey?: string;
   onText?: (delta: string) => Promise<void>;
   onReset?: () => Promise<void>;
@@ -60,6 +63,7 @@ export function getModel() {
   }
   const openai = createOpenAI({
     apiKey: e.OPENAI_API_KEY,
+    fetch: modelFetch(e.LUMA_MODEL_PROXY_URL),
     ...(e.OPENAI_BASE_URL ? { baseURL: e.OPENAI_BASE_URL } : {}),
   });
   return openai(e.LUMA_MODEL_ID);
@@ -79,9 +83,25 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   let callsStarted = 0, disabled = false;
   async function reset() { if (streamed) await opts.onReset?.(); streamed = ''; disabled = true; }
   async function issue(code: string, message: string, usage?: TokenUsage): Promise<AgentStep> {
-    if (code.startsWith('PROTOCOL')) await reset(); return { kind: 'issue', code, message, usage, retryable: !['MODEL_NOT_CONFIGURED','MODEL_AUTH','MODEL_QUOTA'].includes(code) };
+    if (code.startsWith('PROTOCOL')) await reset(); return { kind: 'issue', code, message, usage, retryable: !['MODEL_NOT_CONFIGURED','MODEL_AUTH','MODEL_QUOTA','MODEL_POLICY'].includes(code) };
+  }
+  function upstreamIssue(error: unknown): Promise<AgentStep> {
+    const failure = error as { statusCode?: number; responseBody?: string; cause?: { code?: string } };
+    let providerCode: string | undefined;
+    try {
+      const value = JSON.parse(failure?.responseBody ?? '{}')?.error?.code;
+      if (typeof value === 'string' && /^[a-zA-Z_0-9-]{1,64}$/.test(value)) providerCode = value;
+    } catch { /* Never print provider bodies, credentials or student content. */ }
+    const status = failure?.statusCode;
+    const cause = failure?.cause?.code;
+    console.warn('[model] step failed', { purpose: opts.purpose, status, providerCode,
+      networkCode: typeof cause === 'string' && /^[A-Z_0-9]{1,64}$/.test(cause) ? cause : undefined });
+    if (status === 401 || (status === 403 && !providerCode)) return issue('MODEL_AUTH', '模型服务拒绝访问，请检查服务端授权');
+    if (status === 403) return issue('MODEL_POLICY', '模型服务拒绝了本次请求，原对话已保留');
+    return issue(ErrorCode.MODEL_UNAVAILABLE, '模型连接中断，请重试');
   }
 
+  if (opts.maxOutputTokens !== undefined && (!Number.isInteger(opts.maxOutputTokens) || opts.maxOutputTokens < 1 || opts.maxOutputTokens > 16000)) throw new Error('模型输出预算无效');
   const result = streamText({
     model: opts.model ?? getModel(),
     system: opts.system,
@@ -92,7 +112,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     maxRetries: 0,
     onError: () => { /* Upstream errors may contain headers; only sanitized issues leave this adapter. */ },
     abortSignal: opts.abortSignal,
-    maxOutputTokens: opts.model ? 4096 : env().MODEL_OUTPUT_TOKENS,
+    maxOutputTokens: opts.maxOutputTokens ?? (opts.model ? 4096 : env().MODEL_OUTPUT_TOKENS),
     providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false, store: false, ...(opts.cacheKey ? { promptCacheKey: opts.cacheKey } : {}) } },
   });
 
@@ -119,15 +139,13 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
           break;
         }
         case 'error':
-          return issue(ErrorCode.MODEL_UNAVAILABLE, '模型流中断，可重试');
+          return upstreamIssue(part.error);
         default:
           break;
       }
     }
   } catch (err) {
-    const status = (err as { statusCode?: number }).statusCode;
-    return issue(status === 401 || status === 403 ? 'MODEL_AUTH' : ErrorCode.MODEL_UNAVAILABLE,
-      status === 401 || status === 403 ? 'GPT 鉴权失败，请检查服务端配置' : '模型连接中断，请重试');
+    return upstreamIssue(err);
   }
 
   let usage: TokenUsage | undefined;
@@ -180,7 +198,8 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     const input = parsed.data;
     const text = teachingReplyText(input.content);
     if (streamed && text !== streamed) await reset();
-    return { kind: 'respond', disposition: input.disposition, text, content: input.content, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
+    return { kind: 'respond', disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');
@@ -203,6 +222,7 @@ interface JsonOptions<T> {
   abortSignal?: AbortSignal;
   trace?: JobModelTrace;
   images?: Uint8Array[];
+  maxOutputTokens?: number;
   formatCorrections?: 0 | 1;
   /** Shared allowance for structural and quality repair within one material task. */
   repairBudget?: { remaining: number };
@@ -236,13 +256,14 @@ export async function generateJson<T>(opts: JsonOptions<T>): Promise<T> {
 async function generateJsonAttempt<T>(opts: JsonOptions<T>): Promise<T> {
   const started = Date.now(); let usage: TokenUsage | undefined, error: string | undefined;
   const inputTokens = estimateTokens({ system: opts.system, prompt: opts.prompt }) + 512 + (opts.images?.length ?? 0) * 4096;
-  const outputTokens = env().MODEL_OUTPUT_TOKENS;
+  const outputTokens = opts.maxOutputTokens ?? env().MODEL_OUTPUT_TOKENS;
+  if (!Number.isInteger(outputTokens) || outputTokens < 1 || outputTokens > 16000) throw new Error('材料输出预算无效');
   if (inputTokens + outputTokens > env().LONG_TASK_CONTEXT_INPUT_TOKENS) throw new ApiError(ErrorCode.INVALID_FORMAT, '生成材料超出上下文预算，请缩小范围', 400);
   const callId = opts.trace ? await accountJobModel(opts.trace, opts.purpose, { inputTokens, outputTokens }) : undefined;
   try {
     const result = await generateText({ model: opts.model ?? getModel(), system: opts.system,
       ...(opts.images?.length ? { messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: opts.prompt }, ...opts.images.map((image) => ({ type: 'image' as const, image }))] }] } : { prompt: opts.prompt }), maxRetries: 0,
-      providerOptions: { openai: { store: false } }, maxOutputTokens: env().MODEL_OUTPUT_TOKENS,
+      providerOptions: { openai: { store: false } }, maxOutputTokens: outputTokens,
       abortSignal: AbortSignal.any([opts.abortSignal ?? AbortSignal.timeout(env().JOB_TOTAL_MS), AbortSignal.timeout(env().MODEL_REQUEST_MS)]) });
     usage = modelUsage(result.usage);
     // Never publish even valid-looking JSON when the provider reports truncation.
@@ -309,7 +330,7 @@ export function extractJson(raw: string): unknown {
 }
 
 /** 原生工具定义：只传名称/说明/参数 schema，不注册 execute（§4.10） */
-export function nativeTool(def: { name: string; description: string; inputSchema: Parameters<typeof tool>[0]['inputSchema'] }) {
+export function nativeTool(def: { name: string; description: string; inputSchema: z.ZodTypeAny }) {
   return tool({ description: def.description, inputSchema: def.inputSchema });
 }
 

@@ -42,6 +42,7 @@ enum JobStatus {
 enum ArtifactType {
   lesson
   exercise_set
+  summary_card
 }
 
 enum PublishStatus {

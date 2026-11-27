@@ -3,6 +3,7 @@ import { computed, getCurrentInstance, nextTick, onScopeDispose, ref } from 'vue
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import { UI_MOCK } from '@/config';
 import PreviewCollectionAction from '@/components/PreviewCollectionAction.vue';
+import CollectionAction from '@/components/CollectionAction.vue';
 import LumaIcon from '@/components/LumaIcon.vue';
 import StudyText from '@/components/StudyText.vue';
 import TeachingDiagram from '@/components/TeachingDiagram.vue';
@@ -33,6 +34,7 @@ let jobTimer: ReturnType<typeof setTimeout> | undefined;
 let scrollTimer: ReturnType<typeof setTimeout> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let position: ReturnType<typeof readingProgress> | undefined;
+const collectionSubjectId = ref('');
 let subjectId = '', revisionId = '', requestedSection = '';
 function receiveRevision(event: { conversationId: string; fromArtifactId: string; artifactId: string; sectionId?: string }): void {
   if (event.conversationId !== conversationId || event.fromArtifactId !== artifactId || !alive || preview.value) return;
@@ -83,6 +85,7 @@ async function load(): Promise<void> {
       if (result.type !== 'lesson' || result.publishStatus !== 'published' || !result.content?.lesson?.sections?.length) throw new Error('这份讲解还没有准备好');
       document.value = { title: result.content.lesson.title, subject: result.subject.text, intro: '', sections: result.content.lesson.sections, version: result.version };
       conversationId = result.conversationId; subjectId = result.subjectId; revisionId = result.subjectRevisionId;
+      collectionSubjectId.value = result.subjectId;
       const detail = await getConversation(conversationId);
       if (!alive || session !== sessionVersion()) return;
       const object = detail.subjects.find((s) => s.id === subjectId);
@@ -166,6 +169,7 @@ function back(): void {
   else if (conversationId) uni.redirectTo({ url: `/pages/chat/index?id=${encodeURIComponent(conversationId)}` });
   else uni.switchTab({ url: '/pages/home/index' });
 }
+
 function ask(section: Section, example: boolean): void {
   if (!preview.value) {
     if (!artifactId || draftOnly.value) return;
@@ -206,6 +210,7 @@ async function practice(): Promise<void> {
     <view class="reading-navigation"><view class="tabs"><button :disabled="draftOnly" :class="{ active: tab === 'source' }" @tap="switchTab('source')">原题</button><button :class="{ active: tab === 'lesson' }" @tap="switchTab('lesson')">图文讲解</button><button :disabled="draftOnly" @tap="practice">配套练习</button></view><button class="directory-button" :disabled="!document || tab !== 'lesson'" aria-label="阅读目录" @tap="directoryOpen = true"><LumaIcon name="menu" :size="18" /></button></view>
     <view v-if="draftOnly" class="generation-note"><text>{{ job?.status === 'failed' ? job.error?.message : ['cancelled', 'superseded'].includes(job?.status ?? '') ? '生成已结束，请返回对话重新整理' : job?.step || '正在整理讲解正文' }}</text><text v-if="document" class="generation-caption">正文草稿 · 尚未完成图文复核</text><button v-if="job?.status === 'failed'" :disabled="retrying" @tap="retryLesson">{{ retrying ? '正在重试…' : '重试生成' }}</button></view>
     <PreviewCollectionAction v-if="UI_MOCK && preview" />
+    <CollectionAction v-else-if="collectionSubjectId && !draftOnly" :subject-id="collectionSubjectId" />
     <view v-if="positionError" class="generation-note"><text>{{ positionError }}</text><button @tap="flushPosition">重试同步</button></view>
     <view v-if="loading" class="state"><text class="state-symbol">✳</text><text>正在打开讲解…</text></view>
     <view v-else-if="error" class="state"><text class="state-symbol">✳</text><text class="state-title">{{ error }}</text><text class="state-note">你可以稍后重试，原来的对话会保留。</text><button @tap="load">重新加载</button></view>

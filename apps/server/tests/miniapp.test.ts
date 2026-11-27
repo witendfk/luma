@@ -574,3 +574,29 @@ test('对账发现仍在运行则只轮询，旧轮次迟到事件不能污染�
   assert.equal(f.chat.title, '新会话'); assert.equal(f.chat.messages.length, 0);
   f.chat.$dispose();
 });
+
+test('知识点通过事件不锁输入；总结卡独立只读轮询，刷新恢复反馈但不补发庆祝事件', async () => {
+  const completion = { type: 'learning.completed', id: 'completion', runId: 'r', subjectRevisionId: 'revision', routeId: 'route', nodeId: 'node', objective: '解释变化率', routeCompleted: true, jobId: 'job' };
+  const timers = new Map<number, () => void>(); let nextTimer = 0, reads = 0, streams = 0, stream: any;
+  const snapshot = () => ({ conversation: { id: 'c', activeSubjectId: 's', title: '变化率' },
+    subject: { id: 'revision', subjectId: 's', confirmedAt: 'now', version: 1 }, subjects: [], artifacts: [], activeRun: null,
+    latestRun: { id: 'r', status: 'waiting_user' }, materialTasks: [{ id: 'job', jobId: 'job', type: 'summary_card', status: reads > 1 ? 'succeeded' : 'running' }] });
+  const sandbox = miniappSandbox({ '@/api/conversations': {
+    getConversation: async () => { reads++; return snapshot(); },
+    listMessages: async () => ({ items: [{ id: 'm', runId: 'r', role: 'assistant', status: 'complete', content: { blocks: [{ type: 'text', text: '你已说明理由。' }], learningCompletion: completion } }] }),
+  }, '@/utils/sse': { openTurnStream: (options: any) => { streams++; stream = options; return { abort() {} }; } } },
+  { uni: storageMock(), setTimeout: (fn: () => void) => { timers.set(++nextTimer, fn); return nextTimer; }, clearTimeout: (id: number) => timers.delete(id) });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore();
+  await chat.open('c');
+  assert.equal(chat.messages[0].completion.id, completion.id); assert.equal(chat.completedLearning, null, 'history must not create a celebration event');
+  assert.equal(chat.waitingJob, false); assert.equal(timers.size, 1);
+  await chat.send('再问一个问题'); assert.equal(streams, 1, 'background summary must not block another message');
+  stream.onEvent({ type: 'run.started', runId: 'r' });
+  stream.onEvent(completion); assert.equal(chat.completedLearning.id, completion.id);
+  stream.onEvent({ type: 'run.waiting', runId: 'r', waiting: 'user', jobIds: [] });
+  assert.equal(chat.waitingJob, false);
+  await chat.refresh(); assert.equal(chat.materialTasks[0].status, 'succeeded'); assert.equal(timers.size, 0); assert.equal(streams, 1);
+  chat.reset(); stream.onEvent(completion); assert.equal(chat.completedLearning, null, 'late event must not affect the next conversation');
+  chat.$dispose();
+});

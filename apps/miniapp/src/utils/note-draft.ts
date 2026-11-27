@@ -1,4 +1,4 @@
-const key = (id: string) => `luma_ui_draft:note:${id}`;
+const key = (id: string) => `luma_draft:note:${id}`;
 
 export function readNoteDraft(id: string, savedNote: string): string {
   try {

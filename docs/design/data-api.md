@@ -87,9 +87,14 @@
 | `POST /practice-attempts/:id/submit` | 提交作答，进入自评 |
 | `POST /practice-attempts/:id/complete` | 校验自评齐全并完成本轮 |
 | `POST /practice-attempts/:id/redo` | `{mode: all / needs_practice, requestId}`；最新完成轮次显式重做，返回新轮次AttemptView |
-| `GET /collections`、`GET/PUT /collections/:subjectId` | 对象级查询/保存；支持 view=all/question/knowledge、keyword、reviewStatus |
+| `GET /collections`、`GET/PUT /collections/:subjectId` | 对象级查询/保存；支持 view=all/question/knowledge/lesson/practice、keyword、reviewStatus、cursor、limit |
+| `GET /conversations/:id/resume` | 只读续学投影：最近对象、目标页面、章节或最新练习轮次及标签；失效位置返回chat与notice，归档/越权拒绝 |
 | `DELETE /collections/:subjectId` | 软取消收藏，保留笔记、复习状态、材料和练习 |
 | `POST /feedback` | 记录模型内容错误反馈 |
+
+收藏列表在分页前按最新对象版本过滤题干与标签；搜索按字面匹配，`%/_`不作为通配符。讲解/练习视角以该对象存在已发布对应材料为条件，允许读取旧版本。按`collectedAt DESC, id DESC`稳定排序，cursor为收藏记录ID；返回`items/nextCursor/total`，total为该账号全部有效收藏数，不是当前筛选计数。详情以subjectId读取，未收藏返回null，软取消后仍可读；包含最新内容、本人可读原图ID、该对象全部已发布材料的版本/原内容版本/历史标志及本人轮次元数据，不附带题目答案或解析。正式作答/解析权限仍由材料与练习接口控制。笔记最长2000字，复习状态独立于练习自评；重复保存与重新收藏保留原笔记/状态。
+
+续学从会话内最近更新的LearningProgress选择对象，校验内容版本、材料、章节和本人轮次；练习始终恢复对应题组的最新轮，历史只读不成为当前轮。GET不写焦点、时间、不创建轮次或触发模型；真实学习位置保存更新会话lastActiveAt。
 
 对话在微信目标端通过 wx.request 的 enableChunked 与 onChunkReceived 接收 `text/event-stream`，在 uni-app 平台适配层实现增量 UTF-8 解码和事件拼接，处理跨块字符及半条事件。事件类型为 `run.started`、`text.delta`、`tool.started`、`tool.finished`、`artifact.updated`、`run.completed`、`run.failed`、`run.cancelled`。服务端代理关闭响应缓冲；真机需验证首段、停止及断线恢复。只返回操作说明和结果，不返回模型内部推理。
 
@@ -107,7 +112,7 @@
 
 未发布时不投影任务payload中的题干/目标或草稿正文；生成卡仅展示动画和生成提示。已发布才从正式成果提取标题/章节摘要，题组不投影题干或答案。历史版本明确标记；成果缺失不能冒充成功。`step`兼容字段不作为学生端卡片内部阶段展示。
 
-`TaskFrame.goals`支持`source: student_request | teaching_decision`、自主讲义的简短`reason`以及`reuseArtifactId`。缺省来源按学生请求兼容；自主练习不允许。上下文提供同版本已发布且当前权限可读的最多8份讲义标题/章节目录。复用仍须执行器核验会话、版本、发布状态、解析权限与作答焦点，不因模型引用ID直接放行；局部改写不走整份复用。复用不创建生成任务，仍投影本轮的成果入口。
+`TaskFrame.goals`的lesson仅由学生请求产生：规划字段为`source=student_request`、`requestKind=explicit|accept_offer`、`studentQuote`；同意建议另有`offerMessageId`。服务端核对当前学生逐字来源，同意建议必须关联同对象版本/同焦点最近完成回复的`Message.content.lessonOffer={target,question}`。`respond.lessonOffer.question`须原样出现在正文，且`disposition=wait_user`，只保存建议，不创建任务。服务端在目标写入`consent={kind,quote?,offerMessageId?}`；UI显式生成操作记录`kind=action`。缺失来源、旧自主目标、核对按钮不视为授权。没有授权不向模型开放createLesson，执行器也拒绝绕过。重试保留已核验授权，不重复索要同意；旧建议失效后不能用历史“好”复活。上下文提供同版本当前权限下最多8份已发布讲义标题/章节，复用仍验证归属、版本、解析权限及焦点；局部改写不复用旧版冒充新成果。
 
 ### 2.2 教学回复展示契约
 
@@ -154,7 +159,7 @@
 
 新的运行不预先按token裁掉历史；驱动器按覆盖游标加载后续原文，必要时将旧摘要与新增旧轮次交GPT合并，保存成功再继续。失败保留原文与已提交检查点；摘要不通过校验不得推进覆盖游标。旧权限、其他焦点和旧题干版本的摘要均不装配。
 
-`teachingMode` 由 policy 按当前对象和确认过程产生，不存成学生长期属性。理解确认事件及其专用去重契约仍归 B04-S，尚未实现；不能以现有 notes 冒充已完成。状态内部更新使用会话锁/活动运行检查，不新增客户端任意写入接口。
+`teachingMode` 由 policy 按当前对象和确认过程产生，不存成学生长期属性。实际作答通过事件及自动手记去重契约归 B04-S，不以自述理解替代验证。状态内部更新使用会话锁/活动运行检查，不新增客户端任意写入接口。
 
 ### 5.2 按需读取与修订
 
@@ -209,14 +214,15 @@
 
 识别工具只收 ready 的 attachmentId，不接受任意网络地址；服务端受控读取图片交给 GPT。保存附件引用及结构化识别结果：独立题列表、共享题干小问、公式/图形条件、不确定片段。独立题各建学习对象，核对后才能据其解题；解题过程单独确认步骤，不默认为学生已认可。识别任务GET额外返回`transcriptConfirmed`与已确认时的`confirmedSteps`，回看采用正式步骤，不用识别初稿覆盖学生修改；确认接口校验活动对象，切题后拒绝确认旧题步骤。以请求及附件/来源版本去重，修订后拒绝旧识别结果覆盖当前内容。作答照片仅对所属轮次和题目可见。
 
-## 7 总结图解卡（目标契约，B04-S）
+## 7 知识点手记（B04-S）
 
-- 新增独立 `summary_card` 成果/任务及显式生成操作，不能复用 lesson 当作已完成实现。
-- 请求携带 requestId、subjectId、subjectRevisionId、明确理解确认消息，以及可选 artifactId/artifactVersion；确认和来源均需本人且相互匹配。没有讲义时可基于本对象已完成的教学消息生成，不扩大到整个聊天历史。
-- 创建时固定已讲内容、选中材料和确认事件快照；去重键基于账号、对象版本及教学来源快照。重复点击返回同一任务/成果；主动重新生成与失败重试区分，保留旧成果。
-- 独立图像生成调用计入任务预算，复核后发布私有静态图片，保存正文总结、图片引用、来源及版本。任务状态/重试沿用 jobs 契约，读取沿用 artifacts 归属校验。
-- 确认理解本身不启动任务；生成失败不损坏讲义或对话，学生可跳过。缩略图、放大及从收藏详情回看复用现有容器，不另设后台菜单。
-
+- `summary_card`是独立成果/任务。知识点实际作答的pass评价通过已有条件/来源/帮助程度校验后，`queueCompletionSummary`在同一会话事务中排队，持久化助理消息的`learningCompletion`。不再接受新`generate_summary_card`手动请求；既有历史任务保留读取与重试。
+- 来源固定当前对象版本的安全教学消息，保存已验证知识点目标、check/evaluation ID、本人答案原文及条件结果。模型不得提供任意地址、来源或凭据；总结只覆盖该知识点，不把下一节点待答题写成已学结论。
+- 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，首次通过仅一张自动图卡；再次巩固通过不重复创建。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
+- `learning.completed`事件包含稳定id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted及jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
+- 最小任务仅一次教学GPT构图调用（复用对话适配层的submitKnowledgeNote原生工具）→本地结构/边界/排版检查及绘图→私有PNG发布。不调用独立图片模型、不追加模型复核或自动修正；失败显式重试，不重跑新自动任务的学习评价。检查点包含engine=knowledge-note-minimal-v1、note、imageKey；排版失败清除无效构图以供下次显式重试重新生成，存储失败可复用合法构图。发布标记validation=local、reviewed=false，不冒充模型复核通过；旧reviewed=true成果仍可读取。读取成果不返回内部构图和存储键。
+- 成果读取及`GET /artifacts/:id/images/0`校验本人/已发布及有效图片状态（本地校验的新引擎或已复核旧成果），图片private/no-store。独立页支持放大、保存稳定学习对象及返回来源；收藏不是额外生图。图像暂存沿用开发私有目录，部署存储另见B07。
+- 传输支持OpenAI Images、兼容Chat图像响应和Gemini原生协议，配置`LUMA_IMAGE_API_STYLE`；一次请求失败不自动换协议重发。请求预算及未知图片用量沿用现有预留，不虚报免费。
 
 ## 8 伴学学习路线与短验证（T02）
 

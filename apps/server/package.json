@@ -18,6 +18,8 @@
     "test:runtime": "tsx scripts/runtime-check.ts",
     "test:migration": "tsx scripts/migration-check.ts",
     "test:subjects": "tsx scripts/subjects-check.ts",
+    "test:summary": "node --import tsx scripts/summary-card-check.ts",
+    "test:collections": "tsx scripts/collections-check.ts",
     "test:practice": "tsx scripts/practice-check.ts",
     "test:reading": "tsx scripts/reading-check.ts",
     "test:reading:live": "tsx scripts/reading-live-check.ts",
@@ -41,6 +43,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "sharp": "0.34.5",
+    "undici": "5.29.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {

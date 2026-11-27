@@ -105,7 +105,7 @@ export interface ConversationDetail {
   subjects: LearningSubjectView[];
   subject: SubjectView | null;
   progress: ProgressView | null;
-  artifacts: Array<{ id: string; type: 'lesson' | 'exercise_set'; publishStatus: string; subjectId: string; subjectRevisionId: string }>;
+  artifacts: Array<{ id: string; type: 'lesson' | 'exercise_set' | 'summary_card'; publishStatus: string; subjectId: string; subjectRevisionId: string }>;
   activeRun?: { id: string; status: string } | null;
   latestRun?: { id: string; status: string; error: { code?: string; message?: string; retryable?: boolean } | null } | null;
   lessonJob?: { id: string; status: string; step: string | null } | null;
@@ -118,7 +118,7 @@ export interface MaterialTaskView {
   runId: string | null;
   userMessageId: string | null;
   subjectRevisionId: string | null;
-  type: 'lesson' | 'exercise_set';
+  type: 'lesson' | 'exercise_set' | 'summary_card';
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded';
   step: string | null;
   artifactId: string | null;
@@ -166,3 +166,23 @@ export interface AttemptHistoryItem {
   exerciseCount: number;
 }
 export type PracticeRedoMode = 'all' | 'needs_practice';
+
+export interface CollectionView {
+  id: string; conversationId: string; subjectId: string; title: string; text: string;
+  type: 'question' | 'knowledge'; tags: string[]; note: string | null;
+  reviewStatus: 'to_review' | 'reviewed'; collectedAt: string; removedAt: string | null;
+  hasLesson: boolean; hasPractice: boolean;
+}
+export interface CollectionMaterial {
+  id: string; type: 'lesson' | 'exercise_set' | 'summary_card'; title: string; version: number;
+  subjectRevisionId: string; subjectVersion: number; historical: boolean; sectionId: string | null;
+}
+export interface CollectionDetail extends CollectionView {
+  subject: SubjectView | null; attachmentIds: string[];
+  materials: CollectionMaterial[];
+  attempts: Array<AttemptHistoryItem & { historicalMaterial: boolean }>;
+}
+export interface LearningResume {
+  conversationId: string; subjectId: string | null; label: string; notice?: string;
+  destination: 'chat' | 'reader' | 'practice'; artifactId?: string; sectionId?: string; attemptId?: string;
+}

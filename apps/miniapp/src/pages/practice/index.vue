@@ -5,6 +5,7 @@ import LumaIcon from '@/components/LumaIcon.vue';
 import StudyText from '@/components/StudyText.vue';
 import AttachmentStrip from '@/components/AttachmentStrip.vue';
 import AnswerTranscriptSheet from '@/components/AnswerTranscriptSheet.vue';
+import CollectionAction from '@/components/CollectionAction.vue';
 import { previewRemoteAttachments } from '@/api/uploads';
 import { usePracticeStore } from '@/stores/practice';
 import type { SelfEval, PracticeRedoMode } from '@luma/shared';
@@ -74,6 +75,7 @@ async function ask(id: string, hint = false): Promise<void> {
     <view v-if="study.loading" class="unavailable"><text>正在打开练习…</text></view>
     <view v-else-if="study.error" class="unavailable"><text>{{ study.error }}</text><button @tap="load">重新加载</button></view>
     <template v-else-if="study.material">
+      <CollectionAction :subject-id="study.material.subjectId" />
       <view v-if="study.attempt" class="round-tools"><text>第 {{ study.roundNumber }} 轮 · {{ study.isHistorical ? '历史记录 · 只读' : roundStatus(study.stage) }}</text><button :disabled="study.busy" @tap="showHistory">历史轮次 · {{ study.history.length }}</button></view>
       <view v-if="study.saveError" class="save-warning"><text>{{ study.saveError }}</text><button v-if="study.hasConflict" @tap="study.recoverDraft()">恢复本机草稿</button><button v-else @tap="run(() => study.flush())">重试同步</button></view>
       <scroll-view class="content-scroll" scroll-y :scroll-top="scrollTop" :scroll-into-view="reviewTarget">

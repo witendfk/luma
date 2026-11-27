@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import type { TurnRequest } from '@luma/shared';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
-import { invalidFormat, notFound, revisionConflict } from '../lib/errors';
+import { invalidFormat, notFound, revisionConflict, publicRunError } from '../lib/errors';
 import type { EventEmitter } from '../lib/sse';
 import { activeControllers } from '../agent/run-guard';
 import { textOf } from '../agent/blocks';
@@ -18,6 +18,7 @@ import { validateFocus } from './focus';
 import { createConversationTitle } from '../lib/conversation-title';
 import { practiceSource } from './lesson-practice';
 import { ContentProfileRef } from '../agent/content-profile';
+import { readLessonOffer, selectTeachingGoals } from '../agent/teaching-entry';
 
 /**
  * 运行服务（设计文档 §4.5 / §4.9 / §10）：
@@ -70,6 +71,7 @@ export const runService = {
         await tx.learningProgress.update({ where: { subjectId: object.id }, data: { subjectRevisionId: subject.id, stage: 'clarifying', version: { increment: 1 } } });
         await tx.conversation.updateMany({ where: { id: conversationId, title: '新对话' }, data: { title: createConversationTitle(input.text) } });
       }
+      if (input.action === 'generate_summary_card') throw invalidFormat('总结图卡会在作答通过知识点验证后自动生成');
       if (subject) await validateFocus(tx, userId, conversationId, subject.id, input);
       else if (input.artifactId || input.attemptId || input.exerciseId || input.sectionId) throw invalidFormat('请先提供学习内容');
       if (input.imageAttachmentIds?.length) {
@@ -112,17 +114,27 @@ export const runService = {
       }
 
       const previousTurn = subject ? await tx.agentRun.findFirst({ where: { conversationId, subjectRevisionId: subject.id,
-        status: { in: ['completed', 'waiting_user'] } }, orderBy: { startedAt: 'desc' }, select: { taskFrame: true } }) : null;
+        status: { in: ['completed', 'waiting_user'] } }, orderBy: { startedAt: 'desc' }, select: { taskFrame: true, startedAt: true } }) : null;
       const previousProfile = ContentProfileRef.safeParse(taskFrameFrom(previousTurn?.taskFrame).contentProfile);
+      const latestReply = subject ? await tx.message.findFirst({ where: { conversationId, subjectRevisionId: subject.id,
+        role: 'assistant', status: 'complete' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, content: true, createdAt: true } }) : null;
+      const interveningInput = latestReply && subject ? await tx.message.findFirst({ where: {
+        conversationId, subjectRevisionId: subject.id, role: 'user', id: { not: userMessage.id },
+        OR: [{ createdAt: { gt: latestReply.createdAt } }, { createdAt: latestReply.createdAt, id: { gt: latestReply.id } }],
+      }, select: { id: true } }) : null;
       // Explicit material actions reuse a known profile; new scope is classified in the existing planning step.
       const goals: TaskFrameGoal[] = [];
       if (input.action === 'generate_lesson') {
-        goals.push({ type: 'lesson', source: 'student_request', target: input.text?.slice(0, 200) ?? '按已确认范围生成讲义' });
+        goals.push({ type: 'lesson', source: 'student_request', consent: { kind: 'action' }, target: input.text?.slice(0, 200) ?? '按已确认范围生成讲义' });
       }
       if (input.action === 'generate_practice') {
         goals.push({ type: 'practice', source: 'student_request', count: 2 });
       }
-      const taskFrame: TaskFrame = source ? { ...taskFrameFrom(source.taskFrame), goals: taskFrameFrom(source.taskFrame).goals.map(({ failure, startedJobId, ...goal }) => goal), historyCount: history.length } : {
+
+      const sourceFrame = taskFrameFrom(source?.taskFrame);
+      const taskFrame: TaskFrame = source ? { ...sourceFrame, goals: selectTeachingGoals(sourceFrame, []).map(({ failure, startedJobId, ...goal }) => goal), historyCount: history.length } : {
+        guidanceFirst: Boolean(subject?.confirmedAt && (!previousTurn || previousTurn.startedAt < subject.confirmedAt)),
+        lessonOffer: latestReply && !interveningInput ? readLessonOffer(latestReply.id, latestReply.content, focus) : undefined,
         readback: input.artifactId || input.attemptId ? undefined : initialReadback(input.text ?? '', userMessage.id),
         planned: !subject?.confirmedAt || (Boolean(input.action) && previousProfile.success && previousProfile.data.id === 'math'),
         contentProfile: subject?.confirmedAt && input.action && previousProfile.success && previousProfile.data.id === 'math' ? previousProfile.data : undefined,
@@ -190,7 +202,7 @@ export const runService = {
         emit({ type: 'run.waiting', runId, waiting: 'job', jobIds: run.waitingJobIds });
         break;
       case 'failed': {
-        const e = run.error as { code?: string; message?: string; retryable?: boolean } | null;
+        const e = publicRunError(run.error) as { code?: string; message?: string; retryable?: boolean } | null;
         emit({
           type: 'run.failed',
           runId,

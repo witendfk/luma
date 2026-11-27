@@ -8,8 +8,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   return withRoute(req, async () => {
     const { userId } = await requireUser(req), { id, index } = await params;
     if (!/^\d$/.test(index)) throw notFound('教学图片');
-    const artifact = await db.artifact.findFirst({ where: { id, type: 'lesson', publishStatus: 'published', conversation: { userId } } });
-    const key = (artifact?.content as { lesson?: { illustrations?: Array<{ imageKey?: string }> } } | undefined)?.lesson?.illustrations?.[Number(index)]?.imageKey;
+    const artifact = await db.artifact.findFirst({ where: { id, type: { in: ['lesson', 'summary_card'] }, publishStatus: 'published', conversation: { userId } } });
+    const card = (artifact?.content as { summaryCard?: { imageKey?: string; reviewed?: boolean; engine?: string; validation?: string } } | undefined)?.summaryCard;
+    const key = artifact?.type === 'summary_card' && index === '0'
+      ? card?.reviewed === true || (card?.engine === 'knowledge-note-minimal-v1' && card.validation === 'local') ? card.imageKey : undefined
+      : (artifact?.content as { lesson?: { illustrations?: Array<{ imageKey?: string }> } } | undefined)?.lesson?.illustrations?.[Number(index)]?.imageKey;
     if (!key) throw notFound('教学图片');
     let bytes: Buffer;
     try { bytes = await readLessonImage(key); } catch { throw notFound('教学图片'); }

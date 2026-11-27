@@ -1,5 +1,5 @@
 import { db } from '../lib/db';
-import { ApiError, invalidFormat, notFound } from '../lib/errors';
+import { ApiError, invalidFormat, notFound, publicRunError } from '../lib/errors';
 import { resolveSubject } from './subject-context';
 import { validateFocus } from './focus';
 import { createConversationTitle, restoreLegacyTitle } from '../lib/conversation-title';
@@ -131,7 +131,7 @@ export const conversationService = {
       });
       const latestRun = active ? await tx.agentRun.findFirst({ where: { conversationId, subjectId: active.id, subjectRevisionId: active.revision?.id }, orderBy: { startedAt: 'desc' }, select: { id: true, status: true, error: true } }) : null;
       const lessonJob = active?.revision ? await tx.generationJob.findFirst({ where: { conversationId, subjectRevisionId: active.revision.id, type: 'lesson' }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, step: true } }) : null;
-      const jobs = active ? await tx.generationJob.findMany({ where: { conversationId, subjectId: active.id, type: { in: ['lesson', 'exercise_set'] } },
+      const jobs = active ? await tx.generationJob.findMany({ where: { conversationId, subjectId: active.id, type: { in: ['lesson', 'exercise_set', 'summary_card'] } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { id: true, type: true, runId: true, subjectRevisionId: true, status: true, step: true, resultArtifactId: true, retryOfJobId: true, payload: true, error: true } }) : [];
       const runs = active ? await tx.agentRun.findMany({ where: { conversationId, subjectId: active.id },
@@ -142,7 +142,8 @@ export const conversationService = {
       return { conversation, subjects, subject: active?.revision ?? null, progress: active?.progress ?? null,
         recognition: recognitionJob ? recognitionView(recognitionJob) : null,
         learningRoute,
-        artifacts: artifacts.map(({ content: _content, ...row }) => ({ ...row, subjectId: active!.id })), activeRun, latestRun, lessonJob, materialTasks };
+        artifacts: artifacts.map(({ content: _content, ...row }) => ({ ...row, subjectId: active!.id })), activeRun,
+        latestRun: latestRun ? { ...latestRun, error: publicRunError(latestRun.error) } : null, lessonJob, materialTasks };
     }, { isolationLevel: 'RepeatableRead' });
   },
 

@@ -15,6 +15,7 @@ import { materialTaskAnchors, type MaterialTaskView, type TurnRequest } from '@l
 import MessageBubble from '@/components/MessageBubble.vue';
 import StudyText from '@/components/StudyText.vue';
 import { studyPreview } from '@/utils/study-content';
+import LearningCompletion from '@/components/LearningCompletion.vue';
 import MaterialTaskCard from '@/components/MaterialTaskCard.vue';
 import LearningRoute from '@/components/LearningRoute.vue';
 import LearningHeader from '@/components/LearningHeader.vue';
@@ -41,7 +42,7 @@ function continueRoute(objective: string): void {
   scrollToEnd();
 }
 const notebook = useNotebookPreviewStore();
-onShow(() => { pageActive = true; scheduleRealRecognition(); if (UI_MOCK) { notebook.refresh(); syncPreview(); beginRecognition(); } else if (store.currentId && !store.generating) void store.refresh().catch(() => { /* Keep current content; explicit reload remains available. */ }); });
+onShow(() => { pageActive = true; scheduleRealRecognition(); if (UI_MOCK) { notebook.refresh(); syncPreview(); beginRecognition(); } else if (store.currentId && !store.generating) void store.refresh().then(() => { saved.value = false; }).catch(() => { /* Keep current content; explicit reload remains available. */ }); });
 const isSaved = computed(() => UI_MOCK ? notebook.records.some((row) => row.id === (activeTopic.value?.id ?? store.currentId) && row.collected) : (saved.value || store.subjects.some((row) => row.id === store.activeSubjectId && row.collected)));
 const previewStudy = ref(false);
 const previewMeta = ref<PreviewRecord | null>(null);
@@ -252,9 +253,10 @@ async function choosePart(index: number): Promise<void> {
   try { await store.editSubject({ content: subject.content, tags: subject.tags, subquestions: subquestions.value, subquestionIndex: index, expectedRevision: subject.version }); }
   catch (err) { store.error = err instanceof Error ? err.message : '小问切换失败，请重试'; }
 }
+
 function openTask(task: MaterialTaskView): void {
   if (!task.artifactId || task.status !== 'succeeded') return;
-  uni.navigateTo({ url: `/pages/${task.type === 'exercise_set' ? 'practice' : 'reader'}/index?artifactId=${encodeURIComponent(task.artifactId)}&conversationId=${encodeURIComponent(store.currentId ?? '')}` });
+  uni.navigateTo({ url: `/pages/${task.type === 'exercise_set' ? 'practice' : task.type === 'summary_card' ? 'summary-card' : 'reader'}/index?artifactId=${encodeURIComponent(task.artifactId)}&conversationId=${encodeURIComponent(store.currentId ?? '')}` });
 }
 async function retryTask(task: MaterialTaskView): Promise<void> {
   if (!task.jobId) return;
@@ -390,6 +392,7 @@ function simulate(): void {
         <view v-if="!store.messages.length && !store.subject && !previewMeta && !store.recognition" class="empty"><text class="empty-symbol">✳</text><text>从你卡住的那一步，开始。</text><text class="empty-caption">写下题目或知识点，我陪你一起想。</text></view>
         <view v-for="msg in store.messages" :key="msg.id">
           <MessageBubble :role="msg.role" :text="msg.text" :reply="msg.reply" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
+          <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id" />
           <view v-for="task in cardsByMessage[msg.id] || []" :id="`material-${task.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`" :key="task.id"><MaterialTaskCard :task="task" :busy="store.generating || store.waitingJob" :retrying="task.jobId === store.retryingJobId" :can-stop="!task.historical && store.waitingJob" @open="openTask(task)" @retry="retryTask(task)" @stop="onStop" /></view>
         </view>
         <view v-if="unanchoredTarget" :id="`material-${unanchoredTarget.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`"><MaterialTaskCard :task="unanchoredTarget" :busy="store.generating || store.waitingJob" :retrying="unanchoredTarget.jobId === store.retryingJobId" @open="openTask(unanchoredTarget)" @retry="retryTask(unanchoredTarget)" /></view>

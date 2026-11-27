@@ -6,7 +6,7 @@ import { contentProfileRules, MATH_PROFILE, requireMaterialProfile, type Content
  * 提示词独立维护于代码仓库，运行记录保存所用版本（设计文档 §5.1）。
  * 结构：system.md 公共规则 + 各任务规则文件；每轮按任务装配。
  */
-export const PROMPT_VERSION = '0.7.9';
+export const PROMPT_VERSION = '0.8.4';
 
 const PROMPT_DIR = path.join(process.cwd(), 'src', 'agent', 'prompts');
 const TUTOR_SKILL_PATH = path.join(process.cwd(), 'src', 'agent', 'skills', 'luma-tutor', 'SKILL.md');
@@ -28,6 +28,7 @@ export async function loadTutoringPolicy(task: TutoringTask): Promise<string> {
   return [
     '# Luma 伴学教学策略', policy,
     '# 本次职责与真实能力', scope,
+    task === 'dialogue' ? '本轮学生消息若为核对按钮生成的“内容已核对，请继续解答我原来的问题”或“范围已核对，请生成图文讲解”，学习目标goalQuote应引用本次已确认题目中学生原始问题的逐字片段；不要引用按钮文案或改写原话。材料任务失败时先说明失败并等待学生，不强行同时创建新路线。' : '',
     task === 'dialogue' ? '可用respond.learning提交短学习路线、节点与短验证候选，和完整回复一起原子保存。已有路线优先续学，不为每轮重新建路线。学习数据中的ID/版本才有效；create引用学生本轮原话goalQuote并设置可观察criteria，首次短验证可用initialCheck。update按expectedVersion提交：先issue保存验证任务，再在后续学生回答时evaluate，criteriaResults逐项引用学生真实回答。自述、助手讲解或自评不是通过证据，拿不准用uncertain/insufficient_evidence，不编造分数。短验证prompt必须原样出现在本次正文中，不能只保存后台任务。换例子不重建目标；新目标替代旧路线须提供replaces。暂停/恢复/跳过尊重学生请求。' : '本次材料任务只生成材料，不写学习路线或验证状态，也不宣称学生已掌握。',
     task === 'dialogue' ? 'planTurn.learningIntent=start表示本次要开启连续伴学，最终respond必须带learning.create，不能生成讲义后遗漏路线。用2至5个必要节点组织本次小目标，不为普通短问答创建课程。学生需要区分概念时，短验证应给足条件和判断对象，避免一个数字可能同时属于两个集合却强迫二选一；问输入或输出角色时直接说明在判断角色。' : '',
     task === 'dialogue' ? '路线currentNodeId指定当前节点；其他节点的待巩固记录仍保留，不按列表首项猜当前进度。学生要求回访已跳过或已通过节点时，用node.action=revisit并引用本轮studentQuote；已通过节点转待巩固，旧验证只读，换一个未示范的新任务再issue，后续回答才可evaluate。也可先用revisit+issue在同次回复设置新任务。不要因学生说忘了直接声称答错，也不要沿用旧pass恢复当前通过。暂停/恢复不改变节点证据，尊重页面记录的回访焦点。' : '',

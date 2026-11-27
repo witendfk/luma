@@ -37,14 +37,19 @@ async function main() {
     }
     const prompt = '如果横向增加2，纵向增加6，变化量之比是多少？请说明含义。';
     const t1 = await turn('想理解斜率的变化率含义', prompt);
-    const route = (await t1.apply({ action: 'create', goal: '理解斜率表示的变化关系', goalQuote: '理解斜率',
+    await t1.finish();
+    const confirmation = await turn('内容已核对，请继续解答我原来的问题', prompt);
+    await assert.rejects(confirmation.apply({ action: 'create', goal: '另开课程', goalQuote: '不存在的学生原话',
+      nodes: [{ key: 'unrelated', objective: '没有请求的目标', prerequisites: [], criteria: [{ id: 'a', description: '不能伪造证据', requiresIndependent: true }] }] }), /必须引用/);
+    const route = (await confirmation.apply({ action: 'create', goal: '理解斜率表示的变化关系', goalQuote: '理解斜率',
       nodes: [{ key: 'ratio', objective: '用变化量之比说明变化快慢', prerequisites: [], criteria: [{ id: 'ratio', description: '能计算并解释纵向与横向变化量之比', requiresIndependent: true }] },
         { key: 'apply', objective: '在新情境中解释相同变化率', prerequisites: ['ratio'], criteria: [{ id: 'apply', description: '能应用到未示范的新情境', requiresIndependent: true }] }],
       initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation' } }))!;
     assert.equal(route.nodes[0]!.status, 'learning');
     assert.equal(route.currentNodeId, route.nodes[0]!.id);
-    assert.equal((await t1.apply())?.version, route.version, '同运行重复保存不重复建路线');
-    await t1.finish();
+    assert.equal((await confirmation.apply())?.version, route.version, '同运行重复保存不重复建路线');
+    assert.equal((await db.learningRoute.findUniqueOrThrow({ where: { id: route.id } })).sourceMessageId, t1.source.id, '确认后目标引用真实原始学生消息');
+    await confirmation.finish();
     assert.equal((await learningRouteContext(db, s.id))!.criteria.length, 2);
     const prompt2 = '如果纵向增加8，横向增加4，请解释变化量之比。';
     const t2 = await turn('变化量之比是3，表示横向每增加1，纵向增加3。', `你已经解释了变化率。${prompt2}`);

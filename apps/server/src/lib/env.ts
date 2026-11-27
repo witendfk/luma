@@ -21,8 +21,12 @@ const envSchema = z.object({
   // GPT 模型（AC-18：密钥不下发小程序）
   OPENAI_API_KEY: optionalText,
   OPENAI_BASE_URL: z.preprocess(blankToUndefined, z.string().url().optional()),
+  LUMA_MODEL_PROXY_URL: z.preprocess(blankToUndefined, z.string().url().refine((value) => ['http:', 'https:'].includes(new URL(value).protocol), '仅支持 HTTP/HTTPS 代理').optional()),
   LUMA_MODEL_ID: z.string().default('gpt-4o'),
-  LUMA_IMAGE_MODEL_ID: z.string().default('gpt-image-1'),
+  LUMA_IMAGE_MODEL_ID: z.preprocess(blankToUndefined, z.string().trim().min(1).default('gpt-image-1')),
+  LUMA_IMAGE_API_KEY: optionalText,
+  LUMA_IMAGE_BASE_URL: z.preprocess(blankToUndefined, z.string().url().optional()),
+  LUMA_IMAGE_API_STYLE: z.enum(['auto', 'openai_images', 'openai_chat', 'google']).default('auto'),
   IMAGE_REQUEST_MS: z.coerce.number().int().positive().default(180000),
 
   // 微信小程序（FR-01）

@@ -40,7 +40,9 @@ export async function accountJobModel(trace: JobModelTrace, purpose: string,
     let callId: string;
     if (!('callId' in request)) {
       const parent = job.runId ? await tx.agentRun.findUnique({ where: { id: job.runId } }) : null;
-      if ((parent && !['running', 'waiting_job'].includes(parent.status)) || (parent?.deadlineAt && parent.deadlineAt <= new Date()) ||
+      const detachedSummary = job.type === 'summary_card' && (job.payload as { trigger?: string } | null)?.trigger === 'verified_understanding';
+      const parentAllowed = detachedSummary ? ['running', 'waiting_job', 'completed', 'waiting_user'] : ['running', 'waiting_job'];
+      if ((parent && !parentAllowed.includes(parent.status)) || (!detachedSummary && parent?.deadlineAt && parent.deadlineAt <= new Date()) ||
         (current.deadlineAt && current.deadlineAt <= new Date())) throw new Error('本轮或任务已停止或超时');
       const all = job.runId ? await tx.generationJob.findMany({ where: { runId: job.runId }, select: { counters: true } }) : [{ counters: current.counters }];
       const aggregate = parent ? countersFrom(parent.counters) : initialCounters();

@@ -4,9 +4,14 @@ import type { ExplicitAction } from '@luma/shared';
 
 /** TaskFrame：学生目标与已验证成果，记录可核验的工作进展，不是模型思维链 */
 export interface TaskFrameGoal {
-  type: 'lesson' | 'practice';
+  type: 'lesson' | 'practice' | 'summary_card';
   source?: 'student_request' | 'teaching_decision';
   reason?: string;
+  requestKind?: 'explicit' | 'accept_offer';
+  studentQuote?: string;
+  offerMessageId?: string;
+  /** 仅服务端在核对原话/建议来源后写入，模型不能直接提交授权。 */
+  consent?: { kind: 'explicit' | 'accept_offer' | 'action'; quote?: string; offerMessageId?: string };
   reuseArtifactId?: string;
   target?: string;
   count?: number;
@@ -19,6 +24,9 @@ export interface TaskFrameGoal {
 }
 
 export interface TaskFrame {
+  /** 首次已确认教学回复；重试保留，确认前的澄清不算教学。 */
+  guidanceFirst?: boolean;
+  lessonOffer?: { messageId: string; target: string; question: string };
   learningIntent?: 'start' | 'continue' | 'none';
   contentProfile?: import('./content-profile').ContentProfileRef;
   memoryCandidates?: Array<{kind: 'request' | 'difficulty' | 'attempt' | 'open_question' | 'constraint'; text: string; quote: string}>;
@@ -49,6 +57,8 @@ export function taskFrameFrom(json: unknown): TaskFrame {
   if (!json || typeof json !== 'object') return base;
   const src = json as Partial<TaskFrame>;
   return {
+    guidanceFirst: src.guidanceFirst,
+    lessonOffer: src.lessonOffer,
     learningIntent: src.learningIntent,
     contentProfile: src.contentProfile,
     memoryWrite: src.memoryWrite,
