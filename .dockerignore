@@ -12,3 +12,15 @@
 **/*.pem
 **/project.private.config.json
 .DS_Store
+
+# 本地开发数据：学生上传、清理快照、检查报告都在 apps/server/.luma/ 下
+**/.luma
+
+# 开发期文档与第三方参考资料，安装依赖和构建都用不到
+docs
+references
+
+# 离线单测与联调脚本只在开发机运行，镜像里只启动 API 与 worker。
+# 两者必须一起排除：scripts/local-smoke.ts 引用 tests/helpers，只排其一会让镜像构建时的类型检查找不到模块
+apps/server/tests
+apps/server/scripts

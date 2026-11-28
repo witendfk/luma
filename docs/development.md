@@ -157,7 +157,7 @@ pnpm test:context   # 独立测试账号：80%阈值摘要、跨轮复用、精�
 
 `apps/server/src/agent/skills/luma-tutor/SKILL.md`是项目运行资源；`loadTutoringPolicy`读取“教学边界”起的正文，主对话通过`assembleSystem`、后台通过`loadTeachingTaskPrompt`将实际内容发给GPT。参考原文`references/sigma/`不自动加载，学生端不访问GitHub或临时目录。
 
-修改Skill后开启下一轮请求会重新读取内容；修改TypeScript加载代码时确认API/worker已热更新，非watch进程需重启。运行方式仍使用本文已有pnpm脚本、以apps/server为服务工作目录；资源读取失败应报错，不能静默当作已有教学策略。定向请求装配检查：
+修改Skill后开启下一轮请求会重新读取内容（开发和测试环境不缓存；生产进程内同一文件只读一次，改完需重启）；修改TypeScript加载代码时确认API/worker已热更新，非watch进程需重启。运行方式仍使用本文已有pnpm脚本；资源目录依次按`<cwd>/src/agent`和`<cwd>/apps/server/src/agent`查找，因此从apps/server或仓库根目录启动都能找到，资源读取失败会报出尝试过的完整路径，不能静默当作已有教学策略。定向请求装配检查：
 
 ```bash
 pnpm --filter @luma/server exec node --import tsx --test tests/tutoring.test.ts

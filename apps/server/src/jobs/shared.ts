@@ -88,24 +88,30 @@ export async function publishArtifact(
         conversationId: job.conversationId, subjectRevisionId: job.subjectRevisionId, type: 'lesson', publishStatus: 'published' } });
       if (!lesson || source.subjectRevisionId !== job.subjectRevisionId) throw new Error('练习来源讲义版本不匹配');
     }
-    if (payload?.sourceLesson) {
-      const source = LessonSource.parse(payload.sourceLesson);
-      const original = await tx.artifact.findFirst({ where: { id: source.artifactId, conversationId: job.conversationId,
-        subjectRevisionId: job.subjectRevisionId, version: source.artifactVersion, publishStatus: 'published' } });
-      if (!original || !isDeepStrictEqual(Lesson.parse((original.content as { lesson?: unknown }).lesson), source.lesson)) throw new Error('原讲义快照不匹配');
-    }
-
-    const last = await tx.artifact.findFirst({
+    // The newest material of this kind decides both staleness and the next version number.
+    const newest = await tx.artifact.findFirst({
       where: { subjectRevisionId: job.subjectRevisionId, type },
       orderBy: { version: 'desc' },
-      select: { version: true },
+      select: { id: true, version: true },
     });
+    if (payload?.sourceLesson) {
+      const source = LessonSource.parse(payload.sourceLesson);
+      // A patch written against an older lesson would silently drop every later change: publish only on top of the newest version.
+      const original = newest?.id === source.artifactId
+        ? await tx.artifact.findUnique({ where: { id: newest.id }, select: { version: true, publishStatus: true, content: true } }) : null;
+      if (!original || original.version !== source.artifactVersion || original.publishStatus !== 'published' ||
+        !isDeepStrictEqual(Lesson.parse((original.content as { lesson?: unknown }).lesson), source.lesson)) {
+        await tx.generationJob.update({ where: { id: job.id }, data: { status: 'superseded', leasedUntil: null, leasedBy: null, step: null,
+          error: { code: 'SOURCE_LESSON_STALE', message: '讲义已有更新的版本，这次基于旧讲义的修改没有发布；请在最新讲义上重新选择段落', retryable: false } } });
+        return null;
+      }
+    }
     const artifact = await tx.artifact.create({
       data: {
         conversationId: job.conversationId,
         subjectRevisionId: job.subjectRevisionId,
         type,
-        version: (last?.version ?? 0) + 1,
+        version: (newest?.version ?? 0) + 1,
         publishStatus: 'published',
         content,
         jobId: job.id,

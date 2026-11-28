@@ -67,7 +67,8 @@ watch([menuOpen, accountOpen], ([menu, account]) => {
   else uni.showTabBar({ animation: false, fail: () => undefined });
 });
 watch(draft, (text) => { if (sentUploadId && previewRoot(sentUploadId)?.text !== text.trim()) sentUploadId = null; try { uni.setStorageSync(draftKey, text); } catch { /* 页面内仍保留输入 */ } });
-onScopeDispose(onSessionCleared(() => { uploadEpoch += 1; uploadConversationId = null; uploadStatus.value = ''; navigating.value = false; draft.value = ''; menuOpen.value = false; sentDraft = null; attachments.value = []; sentUploadId = null; choosing.value = false; }));
+// 登录过期时保留输入框和它的本地草稿，重新登录后接着写；只有主动退出或换账号才清空。
+onScopeDispose(onSessionCleared((reason) => { uploadEpoch += 1; uploadConversationId = null; uploadStatus.value = ''; navigating.value = false; if (reason !== 'expired') draft.value = ''; menuOpen.value = false; sentDraft = null; attachments.value = []; sentUploadId = null; choosing.value = false; }));
 onShow(() => {
   navigating.value = false;
   if (!getToken()) { uni.reLaunch({ url: '/pages/login/index' }); return; }

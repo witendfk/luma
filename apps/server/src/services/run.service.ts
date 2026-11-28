@@ -71,7 +71,7 @@ export const runService = {
         await tx.learningProgress.update({ where: { subjectId: object.id }, data: { subjectRevisionId: subject.id, stage: 'clarifying', version: { increment: 1 } } });
         await tx.conversation.updateMany({ where: { id: conversationId, title: '新对话' }, data: { title: createConversationTitle(input.text) } });
       }
-      if (input.action === 'generate_summary_card') throw invalidFormat('总结图卡会在作答通过知识点验证后自动生成');
+      if (input.action === 'generate_summary_card') throw invalidFormat('请从知识点通过后的完成反馈选择生成手记');
       if (subject) await validateFocus(tx, userId, conversationId, subject.id, input);
       else if (input.artifactId || input.attemptId || input.exerciseId || input.sectionId) throw invalidFormat('请先提供学习内容');
       if (input.imageAttachmentIds?.length) {

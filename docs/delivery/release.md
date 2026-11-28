@@ -50,4 +50,4 @@ Docker 从仓库根目录构建：
 docker build -f apps/server/Dockerfile -t luma-server .
 ```
 
-镜像不包含真实密钥、Git 元数据或本机依赖。部署时分别启动 Next.js API 与 worker，注入相同业务配置，使用已迁移的 PostgreSQL 与私有 COS；确切部署平台及运行参数在部署任务中落实并更新本手册。
+镜像不包含真实密钥、Git 元数据、本机依赖或本地开发数据（`.luma`、docs、tests、scripts 已排除）；镜像内已设`NODE_ENV=production`并以非 root 用户安装、构建和运行。在容器外用`pnpm --filter @luma/server worker` 启动 worker 时必须显式设置`NODE_ENV=production`，否则按开发模式运行（启动日志会警告，本地磁盘存储会被放行）。提示词与 Skill 在生产进程内只读一次，修改后需重启进程。该 Dockerfile 尚未实际构建验证。部署时分别启动 Next.js API 与 worker，注入相同业务配置，使用已迁移的 PostgreSQL 与私有 COS；确切部署平台及运行参数在部署任务中落实并更新本手册。

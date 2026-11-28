@@ -30,7 +30,7 @@ import { assistantToolCallsMessage, correctionMessage, toolResultsMessage } from
 import { executeBatch } from './tool-executor';
 import { nativeToolSet } from './tools';
 import { taskFrameFrom, type PendingBatch, type TaskFrame } from './types';
-import { selectTeachingGoals, lessonGenerationAllowed } from './teaching-entry';
+import { isScopeConfirmation, lessonGenerationAllowed, selectTeachingGoals, solutionRequestedFromStudent } from './teaching-entry';
 import { textOf } from './blocks';
 import { prefixCacheKey, prepareContextMemory } from './context-memory';
 import { CompactionError } from './compaction';
@@ -38,7 +38,7 @@ import { MATH_PROFILE, UNCONFIGURED_PROFILE } from './content-profile';
 import { LearningUpdateError, saveLearningUpdate } from '../services/learning-route';
 import { validateLearningIntent } from './learning-contracts';
 import { observeToolProgress } from './progress';
-import { queueCompletionSummary } from '../services/summary-card';
+import { recordLearningCompletion } from '../services/summary-card';
 
 /**
  * 驱动器（设计文档 §4.12）：唯一的循环所有者。
@@ -244,11 +244,13 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         policySnapshot: asJson({ ...policy, estimatedInputTokens: context.estimatedInputTokens, compressedMessages: memory.compressedMessages, summaryVersion: memory.summaryVersion }),
       } }));
       const started = Date.now();
-      const subjectText = await loadSubjectText(policy.subjectRevisionId);
+      // 只有联调替身需要题干文本；真实决策不为它多查一次库。
+      const subjectText = env().LUMA_MOCK_AGENT ? await loadSubjectText(policy.subjectRevisionId) : '';
       const step = await nextAgentStep({
         purpose: 'agent', system, messages: context.messages, tools, cacheKey: prefixCacheKey(conversation.userId, run.conversationId),
         abortSignal: AbortSignal.any([controller.signal, AbortSignal.timeout(env().MODEL_REQUEST_MS)]),
-        mock: planning ? { kind: 'plan', plan: { contentProfileId: 'math', learningIntent: 'none', goals: [], solutionRequested: false, memories: [] }, calls: [{ toolCallId: `plan_${randomUUID()}`, toolName: 'planTurn', input: { contentProfileId: 'math', learningIntent: 'none', goals: [], solutionRequested: false, memories: [] } }] } : mockStep(policy, taskFrame, subjectText),
+        mock: planning ? { kind: 'plan', plan: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] }, calls: [{ toolCallId: `plan_${randomUUID()}`, toolName: 'planTurn', input: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] } }] }
+          : env().LUMA_MOCK_AGENT ? mockStep(policy, taskFrame, subjectText) : undefined,
         onText: async (delta) => {
           controller.signal.throwIfAborted(); partialText += delta;
           if (emit) {
@@ -274,12 +276,13 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         const request = run.userMessageId ? await db.message.findUnique({ where: { id: run.userMessageId }, select: { content: true } }) : null;
         const requestText = textOf(request?.content);
         // A scope-confirmation button may continue an original explicit request, but never creates one.
-        const originalRequest = taskFrame.guidanceFirst && requestText === '内容已核对，请继续解答我原来的问题' ? subjectText : '';
-        const goals = policy.subjectConfirmed && taskFrame.contentProfile.id === 'math' ? selectTeachingGoals(taskFrame, step.plan.goals, originalRequest || requestText) : [];
+        // Only the student's own words count: the button text and the recognized problem text are never a request.
+        const studentWords = taskFrame.guidanceFirst && isScopeConfirmation(requestText) ? await loadStudentRequest(run.subjectRevisionId) : requestText;
+        const goals = policy.subjectConfirmed && taskFrame.contentProfile.id === 'math' ? selectTeachingGoals(taskFrame, step.plan.goals, studentWords) : [];
         taskFrame.conditionCorrection ||= step.plan.conditionCorrection;
         taskFrame.memoryCandidates = step.plan.memories;
         taskFrame.planned = true; taskFrame.goals = taskFrame.conditionCorrection ? [] : goals;
-        taskFrame.solutionRequested = !taskFrame.conditionCorrection && policy.subjectConfirmed && step.plan.solutionRequested;
+        taskFrame.solutionRequested = !taskFrame.conditionCorrection && policy.subjectConfirmed && solutionRequestedFromStudent(studentWords, step.plan);
         taskFrame.kind = goals.length ? 'material' : taskFrame.solutionRequested ? 'solution' : 'chat';
         protocol.push(assistantToolCallsMessage(step.calls), toolResultsMessage([{ toolCallId: step.calls[0]!.toolCallId, toolName: 'planTurn',
           value: { ok: true, contentProfile: taskFrame.contentProfile, learningIntent: taskFrame.learningIntent, goals: taskFrame.goals, solutionRequested: taskFrame.solutionRequested,
@@ -334,7 +337,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
 
         const nextStatus = step.disposition === 'finish' ? 'completed' : 'waiting_user';
         let route: Awaited<ReturnType<typeof saveLearningUpdate>> = null;
-        let completion: Awaited<ReturnType<typeof queueCompletionSummary>> = null;
+        let completion: Awaited<ReturnType<typeof recordLearningCompletion>> = null;
         try { await withActiveRun(runId, owner, async (tx) => {
           const data = { content: { blocks, ...(step.content ? { reply: step.content } : {}), focus: taskFrame.focus ?? {}, containsSolution: policy.allowSolution,
             ...(policy.subjectConfirmed && step.lessonOffer ? { lessonOffer: step.lessonOffer } : {}),
@@ -349,7 +352,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
             messageId: savedMessage.id, policy, update: step.teaching,
             candidates: taskFrame.memoryCandidates?.map((m) => ({ ...m, action: 'add' as const, source: 'student' as const })) });
           if (run.subjectRevisionId && route && step.learning?.action === 'update' && step.learning.check?.action === 'evaluate' && step.learning.check.evaluation === 'pass') {
-            completion = await queueCompletionSummary(tx, { runId, messageId: savedMessage.id, conversationId: run.conversationId,
+            completion = await recordLearningCompletion(tx, { runId, messageId: savedMessage.id, conversationId: run.conversationId,
               revisionId: run.subjectRevisionId, subjectId: run.subjectId, userId: conversation.userId,
               checkId: step.learning.check.checkId, profile: taskFrame.contentProfile ?? MATH_PROFILE });
             if (completion) await tx.message.update({ where: { id: savedMessage.id }, data: {
@@ -440,7 +443,8 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
     if (err instanceof ModelBudgetError) {
       await failRun(runId, 'LIMIT', err.message, false, emit, owner);
     } else if (err instanceof CompactionError) {
-      await failRun(runId, 'CONTEXT_COMPACTION', err.message, true, emit, owner);
+      // Running out of room for verbatim facts is not fixed by retrying the model.
+      await failRun(runId, 'CONTEXT_COMPACTION', err.message, !err.capacity, emit, owner);
     } else if (err instanceof ContextBudgetError || err instanceof TeachingMemoryCapacityError) {
       await failRun(runId, 'CONTEXT_LIMIT', err.message, false, emit, owner);
     } else if (signal?.aborted) {
@@ -495,6 +499,14 @@ async function loadSubjectText(subjectRevisionId: string | null): Promise<string
   if (!subjectRevisionId) return '';
   const subject = await db.subjectRevision.findUnique({ where: { id: subjectRevisionId } });
   return (subject?.content as { text?: string } | null)?.text ?? '';
+}
+
+/** 拍题时学生自己输入的文字存在 studentRequest；纯文字题的 content.text 本身就是学生原话。识别出的题干不算。 */
+async function loadStudentRequest(subjectRevisionId: string | null): Promise<string> {
+  if (!subjectRevisionId) return '';
+  const content = (await db.subjectRevision.findUnique({ where: { id: subjectRevisionId }, select: { content: true } }))?.content as { text?: unknown; studentRequest?: unknown } | null;
+  if (typeof content?.studentRequest === 'string') return content.studentRequest;
+  return typeof content?.text === 'string' ? content.text : '';
 }
 
 /** respond 终态校验（§4.11）：finish 必须满足目标成果已真实存在 */

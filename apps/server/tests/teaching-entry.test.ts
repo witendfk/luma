@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { selectTeachingGoals, FIRST_GUIDANCE, readLessonOffer, lessonGenerationAllowed } from '../src/agent/teaching-entry';
+import { selectTeachingGoals, FIRST_GUIDANCE, readLessonOffer, lessonGenerationAllowed, isScopeConfirmation, solutionRequestedFromStudent, verbatimQuote } from '../src/agent/teaching-entry';
 import { taskFrameFrom, type TaskFrame, type TaskFrameGoal } from '../src/agent/types';
 import { assembleSystem } from '../src/agent/context';
 import type { TurnPolicy } from '../src/agent/policy';
@@ -63,4 +63,35 @@ test('首次教学提示和每轮规划提示均保留学生否决权', async ()
   assert.match(system, /等待学生同意/);
   assert.match(system, /普通作答、继续、没懂或题目核对不是请求/);
   assert.ok(!(await assembleSystem(policy, { ...first, guidanceFirst: false })).includes(FIRST_GUIDANCE));
+});
+
+test('同意引文逐字出自学生原话且至少 4 个字，或就是整条消息：一两字的片段不能冒充同意', () => {
+  assert.equal(verbatimQuote('不用了谢谢，我自己试试', '谢'), false);
+  assert.equal(verbatimQuote('不用了谢谢，我自己试试', '谢谢'), false);
+  assert.equal(verbatimQuote('好的，用图看看', '好'), false);
+  assert.equal(verbatimQuote('好的，用图看看', '好的'), false);
+  assert.equal(verbatimQuote('好的，请用图看', '用图看'), false);
+  assert.equal(verbatimQuote('好', '好'), true);
+  assert.equal(verbatimQuote('图解', '图解'), true);
+  assert.equal(verbatimQuote(' 请用图解释 ', '请用图解释'), true);
+  assert.equal(verbatimQuote('请用图解释这道题', '图解'), false);
+  assert.equal(verbatimQuote('请用图解释这道题', '请用图解释'), true, '中文没有标点时，前半句请求同样有效');
+  assert.equal(verbatimQuote('请用图解释', undefined), false);
+  const frame = { ...first, lessonOffer: offer };
+  assert.deepEqual(selectTeachingGoals(frame, [{ ...accept, studentQuote: '谢' }], '不用了谢谢，我自己试试'), []);
+  assert.equal(selectTeachingGoals(frame, [{ ...accept, studentQuote: '好' }], '好')[0]?.consent?.kind, 'accept_offer');
+  assert.deepEqual(selectTeachingGoals(first, [{ ...explicit, studentQuote: '解释' }], '请用图解释'), []);
+});
+
+test('解析权限只来自学生本轮原话里的逐字引文：模型自述、题干文字和按钮文案都不授权', () => {
+  assert.equal(solutionRequestedFromStudent('直接告诉我答案吧', { solutionRequest: { quote: '直接告诉我答案吧' } }), true);
+  assert.equal(solutionRequestedFromStudent('这道题怎么解', { solutionRequest: { quote: '这道题怎么解' } }), true);
+  assert.equal(solutionRequestedFromStudent('这道题怎么解', { solutionRequest: { quote: '怎么解' } }), false);
+  assert.equal(solutionRequestedFromStudent('我还是没懂', { solutionRequest: { quote: '懂' } }), false);
+  assert.equal(solutionRequestedFromStudent('还是没懂', { solutionRequest: { quote: '不懂' } }), false);
+  assert.equal(solutionRequestedFromStudent('还是没懂', undefined), false);
+  assert.equal(solutionRequestedFromStudent('还是没懂', { solutionRequest: { quote: 1 } }), false);
+  assert.equal(solutionRequestedFromStudent('内容已核对，请继续解答我原来的问题', { solutionRequest: { quote: '继续解答' } }), false);
+  for (const text of ['内容已核对，请继续解答我原来的问题', ' 范围已核对，请生成图文讲解 ']) assert.equal(isScopeConfirmation(text), true);
+  assert.equal(isScopeConfirmation('内容已核对，另外请直接给答案'), false);
 });

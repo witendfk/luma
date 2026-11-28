@@ -154,13 +154,24 @@ test('新模型回复只接受内容块，旧text字段和未知块类型被拒�
 
 test('规划同步返回带原话的记忆候选，不遗漏字段也不将内部记录转成学生正文', async () => {
   const memories = [{ kind: 'request', text: '只用数轴讲解', quote: '请只用数轴举例。' }];
-  const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { learningIntent: 'none', memories, goals: [], solutionRequested: false } }], 1),
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { learningIntent: 'none', memories, goals: [] } }], 1),
     system: 'test', messages: [{ role: 'user', content: memories[0]!.quote }], tools: nativeToolSet(true), purpose: 'test', onText: async () => { assert.fail('规划记录不属于可见正文'); } });
   assert.equal(step.kind, 'plan');
   if (step.kind === 'plan') assert.deepEqual(step.plan.memories, memories);
-  const invalid = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { goals: [], solutionRequested: false } }], 1),
+  const invalid = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { goals: [] } }], 1),
     system: 'test', messages: [{ role: 'user', content: '请只用数轴' }], tools: nativeToolSet(true), purpose: 'test' });
   assert.equal(invalid.kind, 'issue');
+});
+
+test('解析请求以逐字引文提交；旧的布尔字段不再进入规划结果', async () => {
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { learningIntent: 'none', memories: [], goals: [],
+    solutionRequest: { quote: '直接告诉我答案吧' }, solutionRequested: true } }], 1),
+    system: 'test', messages: [{ role: 'user', content: '直接告诉我答案吧' }], tools: nativeToolSet(true), purpose: 'test' });
+  assert.equal(step.kind, 'plan');
+  if (step.kind === 'plan') {
+    assert.deepEqual(step.plan.solutionRequest, { quote: '直接告诉我答案吧' });
+    assert.equal('solutionRequested' in step.plan, false);
+  }
 });
 
 

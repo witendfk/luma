@@ -37,18 +37,39 @@ export function memoryStatus(kind: string, source: 'student' | 'assistant', acti
 }
 export class TeachingMemoryCapacityError extends Error {}
 
+/** One subject version packs at most this many tokens of teaching notes; older notes are shed, but stay stored. */
+export const EVIDENCE_TOKENS = 12000;
+
+/**
+ * Over budget, the oldest candidates (model inferences, wrong attempts) go first, then the oldest active notes.
+ * Conflicts awaiting confirmation are always kept; null means even those alone do not fit. Input order is preserved.
+ */
+export function fitEvidence<T extends { status: string }>(items: T[], over: (list: T[]) => boolean): { items: T[]; dropped: number } | null {
+  if (!over(items)) return { items, dropped: 0 };
+  const rank = (item: T) => item.status === 'conflicted' ? 0 : item.status === 'active' ? 1 : 2;
+  // Same rank keeps the newest first, so popping from the end always sheds the oldest.
+  const kept = items.map((item, index) => ({ item, index })).sort((a, b) => rank(a.item) - rank(b.item) || b.index - a.index);
+  while (kept.length && rank(kept.at(-1)!.item) > 0 && over(kept.map((k) => k.item))) kept.pop();
+  const fitted = kept.sort((a, b) => a.index - b.index).map((k) => k.item);
+  return over(fitted) ? null : { items: fitted, dropped: items.length - fitted.length };
+}
+
 export async function evidencePack(input: { userId: string; conversationId: string; policy: TurnPolicy }, tx: Prisma.TransactionClient = db) {
   const revision = input.policy.subjectRevisionId ? await tx.subjectRevision.findFirst({ where: { id: input.policy.subjectRevisionId,
     subjectId: input.policy.subjectId, conversationId: input.conversationId, conversation: { userId: input.userId } } }) : null;
   if (!revision) return null;
-  const all = await tx.teachingMemory.findMany({ where: { subjectRevisionId: revision.id, status: { in: ['candidate', 'active', 'conflicted'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  // Newest first keeps the bounded read from dropping what is currently relevant; the pack is presented oldest first again.
+  const all = (await tx.teachingMemory.findMany({ where: { subjectRevisionId: revision.id, status: { in: ['candidate', 'active', 'conflicted'] } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1000 })).reverse();
   const items = all.filter((note) => memoryVisible(note, input.policy)).map((note) => ({ id: note.id, version: note.version, kind: note.kind,
     text: note.text, status: note.status, sourceKind: note.sourceKind, evidence: note.evidence, scope: note.scope,
     containsSolution: note.containsSolution, verificationRef: note.verificationRef }));
-  const pack = { schemaVersion: 1, subjectId: revision.subjectId, subjectRevisionId: revision.id, subjectVersion: revision.version,
-    focus: input.policy.focus, allowSolution: input.policy.allowSolution, items };
-  if (estimateTokens(pack) > 12000) throw new TeachingMemoryCapacityError('当前有效教学记录超出装配预算，原记录已保留，请缩小本次学习范围');
-  return pack;
+  const build = (list: typeof items, dropped = 0) => ({ schemaVersion: 1, subjectId: revision.subjectId, subjectRevisionId: revision.id, subjectVersion: revision.version,
+    focus: input.policy.focus, allowSolution: input.policy.allowSolution, items: list, ...(dropped ? { truncated: { dropped } } : {}) });
+  // Records only accumulate while a topic is studied. Shedding the oldest keeps every later turn usable.
+  const fit = fitEvidence(items, (list) => estimateTokens(build(list)) > EVIDENCE_TOKENS);
+  if (!fit) throw new TeachingMemoryCapacityError('这道题待核对的冲突记录已超出可整理范围，请新建对话继续；原记录已保留');
+  return build(fit.items, fit.dropped);
 }
 
 /** Called only inside the run-guarded transaction. Invalid candidates are audited, not silently promoted. */

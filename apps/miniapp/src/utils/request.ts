@@ -60,7 +60,7 @@ export function request<T>(opts: RequestOptions): Promise<T> {
           return;
         }
         if (body?.ok === false && body.error) {
-          if (body.error.code === 'UNAUTHENTICATED' && token === getToken()) clearToken();
+          if (body.error.code === 'UNAUTHENTICATED' && token === getToken()) clearToken('expired');
           reject(new ApiError(body.error, status));
           return;
         }

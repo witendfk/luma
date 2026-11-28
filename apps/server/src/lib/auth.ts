@@ -11,6 +11,9 @@ import { ApiError, invalidFormat } from './errors';
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
+/** 登录接口同步等微信返回：超时后按“服务暂不可用”处理，不让请求长时间挂着 */
+const WECHAT_TIMEOUT_MS = 8000;
+
 interface WechatCodeSession {
   openid?: string;
   session_key?: string;
@@ -28,7 +31,20 @@ export interface LoginResult {
 export async function wechatLogin(code: string): Promise<LoginResult> {
   const openid = await resolveOpenid(code);
   const user = await db.user.upsert({ where: { openid }, update: {}, create: { openid } });
-  return issueSession(user.id);
+  const session = await issueSession(user.id);
+  await pruneSessions(user.id);
+  return session;
+}
+
+/** 登录凭据行只增不删：登录时顺手清掉该用户已撤销、已过期的行；清理失败不影响本次登录 */
+async function pruneSessions(userId: string): Promise<void> {
+  try {
+    await db.authSession.deleteMany({
+      where: { userId, OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: new Date() } }] },
+    });
+  } catch {
+    console.warn('[auth] 清理已失效的登录凭据失败');
+  }
 }
 
 async function resolveOpenid(code: string): Promise<string> {
@@ -53,12 +69,26 @@ async function resolveOpenid(code: string): Promise<string> {
   url.searchParams.set('js_code', code);
   url.searchParams.set('grant_type', 'authorization_code');
 
-  const resp = await fetch(url);
-  if (!resp.ok) throw new ApiError(ErrorCode.UNAUTHENTICATED, '微信登录服务暂不可用', 502, true);
+  // 超时和网络错误都按“微信登录服务暂不可用”处理：是上游的问题，不代表学生的登录态失效
+  let resp: Response;
+  try {
+    resp = await fetch(url, { signal: AbortSignal.timeout(WECHAT_TIMEOUT_MS) });
+  } catch (err) {
+    // 不打印 err 对象，只留错误名和网络错误码：请求地址里带 AppSecret
+    const failure = err as { name?: string; cause?: { code?: string } };
+    console.warn('[auth] 请求微信登录服务失败', { name: failure?.name, code: failure?.cause?.code });
+    throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '微信登录服务暂不可用', 502, true);
+  }
+  if (!resp.ok) {
+    console.warn('[auth] 微信登录服务返回异常状态', { status: resp.status });
+    throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '微信登录服务暂不可用', 502, true);
+  }
 
   const data = (await resp.json()) as WechatCodeSession;
   if (!data.openid) {
-    throw new ApiError(ErrorCode.UNAUTHENTICATED, `微信登录失败：${data.errmsg ?? 'code 无效'}`, 401);
+    // 微信给的 errcode/errmsg 只写服务端日志（不含 AppSecret），对外用固定文案
+    console.warn('[auth] 微信登录失败', { errcode: Number(data.errcode), errmsg: String(data.errmsg ?? '').slice(0, 200) });
+    throw new ApiError(ErrorCode.UNAUTHENTICATED, '微信登录失败，请重新登录', 401);
   }
   // AppSecret 与 session_key 不下发、不落库（设计文档 §11）
   return data.openid;

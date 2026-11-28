@@ -1,11 +1,33 @@
 import type { TaskFrame, TaskFrameGoal } from './types';
 
+/** 只核对范围的按钮文案：它本身既不是请求，也不是同意。 */
+const SCOPE_CONFIRMATIONS = ['内容已核对，请继续解答我原来的问题', '范围已核对，请生成图文讲解'];
+export const isScopeConfirmation = (text: string): boolean => SCOPE_CONFIRMATIONS.includes(text.trim());
+
+/**
+ * 引文必须逐字出自学生原话，且至少 4 个字，或者就是学生的整条消息。
+ * 中文句子常常没有标点，所以不要求分句边界；靠长度挡住“谢”“好”“谢谢”这类片段，
+ * 而整条消息就是“好”或“图解”时仍然算数。
+ */
+export function verbatimQuote(text: string, quote: string | undefined, minLength = 4): boolean {
+  const value = quote?.trim();
+  if (!value) return false;
+  return value === text.trim() || (value.length >= minLength && text.includes(value));
+}
+
+/** 解析权限只来自学生本轮原话里的逐字引文；题干转写、按钮文案和模型自述都不算。 */
+export function solutionRequestedFromStudent(studentText: string, plan: { solutionRequest?: { quote?: unknown } } | undefined): boolean {
+  if (isScopeConfirmation(studentText)) return false;
+  const quote = plan?.solutionRequest?.quote;
+  return typeof quote === 'string' && verbatimQuote(studentText, quote);
+}
+
 /** 判断是否值得建议图文归模型；是否可执行生成须有学生请求或对真实建议的同意。 */
 export function selectTeachingGoals(frame: TaskFrame, planned: TaskFrameGoal[], studentText = ''): TaskFrameGoal[] {
-  if (['内容已核对，请继续解答我原来的问题', '范围已核对，请生成图文讲解'].includes(studentText.trim())) studentText = '';
+  if (isScopeConfirmation(studentText)) studentText = '';
   const eligible = planned.flatMap((goal): TaskFrameGoal[] => {
     if (goal.type !== 'lesson') return [{ ...goal, source: goal.source ?? 'student_request' }];
-    if (goal.source !== 'student_request' || !goal.studentQuote?.trim() || !studentText.includes(goal.studentQuote)) return [];
+    if (goal.source !== 'student_request' || !verbatimQuote(studentText, goal.studentQuote)) return [];
     if (goal.requestKind === 'accept_offer') {
       if (!frame.lessonOffer || goal.offerMessageId !== frame.lessonOffer.messageId) return [];
       return [{ ...goal, target: frame.lessonOffer.target,

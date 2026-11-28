@@ -30,7 +30,7 @@ export async function uploadAttachments(images: LocalAttachment[], purpose: Crea
           current();
           const body = JSON.parse(res.data);
           if (res.statusCode >= 200 && res.statusCode < 300 && body.ok === true) resolve();
-          else { if (body.error?.code === 'UNAUTHENTICATED') clearToken(); reject(new Error(body.error?.message ?? '图片上传失败，请重试')); }
+          else { if (body.error?.code === 'UNAUTHENTICATED') clearToken('expired'); reject(new Error(body.error?.message ?? '图片上传失败，请重试')); }
         } catch (error) { reject(error instanceof Error ? error : new Error('图片上传响应异常')); }
       }, fail: () => reject(new Error('图片上传中断，已保留所选图片，请重试')),
     }));

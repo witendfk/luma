@@ -32,6 +32,9 @@ export const TurnRequest = z.object({
 });
 export type TurnRequest = z.infer<typeof TurnRequest>;
 
+export const SummaryCardRequest = z.object({ completionId: z.string().min(1).max(300) }).strict();
+export interface SummaryCardRequestView { jobId: string; status: string; artifactId: string | null }
+
 export type LessonPracticeView = { status: 'none' } | {
   status: 'queued' | 'running' | 'succeeded' | 'failed'; jobId: string; artifactId: string | null;
 };

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { ErrorCode } from '@luma/shared';
 
 /**
@@ -38,8 +39,24 @@ export const invalidFormat = (message: string) =>
 export const notImplemented = (what: string) =>
   new ApiError(ErrorCode.NOT_IMPLEMENTED, `${what}尚未实现（脚手架阶段）`, 501);
 
+/**
+ * 能确定由客户端参数引起的 Prisma 错误，对外转成 4xx 而不是 500：
+ * - P2025：操作依赖的记录不存在 → 404；
+ * - 查询参数非法（未校验的入参进了 where/take 等）→ 400。
+ * 连接、唯一/外键约束、事务等其余错误分不清是入参还是服务端问题，保持 500。
+ * Prisma 的消息可能带入参：不对外返回，只在服务端日志里留错误码。
+ */
+function fromPrismaError(err: unknown): ApiError | null {
+  if (err instanceof Prisma.PrismaClientValidationError) return invalidFormat('请求参数不合法');
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') return notFound('记录');
+  return null;
+}
+
 export function toApiError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
+  // 原始错误挂在 cause 上，供服务端日志识别来源；响应体只带 code/message/retryable
+  const mapped = fromPrismaError(err);
+  if (mapped) return Object.assign(mapped, { cause: err });
   return new ApiError(ErrorCode.INTERNAL, '服务内部错误', 500);
 }
 

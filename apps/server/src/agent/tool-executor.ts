@@ -398,6 +398,13 @@ async function createMaterialJob(
     // Recheck inside the same conversation lock, including parallel tool executions.
     const previous = await tx.generationJob.findUnique({ where: { idempotencyKey: key } });
     if (previous) return { kind: 'deferred', jobId: previous.id, artifactId: previous.resultArtifactId, artifactType: type };
+    if (toolName === 'createLesson') {
+      // One lesson job at a time per subject version. A second one would be written against a lesson that is about to change,
+      // and publishArtifact would then have to discard it.
+      const active = await tx.generationJob.findFirst({ where: { conversationId: ctx.conversationId, subjectRevisionId: subject!.id,
+        type: 'lesson', status: { in: ['queued', 'running'] } }, select: { id: true } });
+      if (active) return { kind: 'error', code: 'LESSON_BUSY', retryable: true, message: '这份讲义另有一处修改还在生成，请等它完成后再试' };
+    }
     const create = () => tx.generationJob.create({
     data: {
       type,
@@ -439,7 +446,9 @@ async function checkDeferredJob(jobId: string, toolName: string): Promise<ToolOu
     return { kind: 'error', code: e?.code ?? 'JOB_FAILED', retryable: e?.retryable ?? true, message: e?.message ?? '材料生成失败' };
   }
   if (job.status === 'cancelled' || job.status === 'superseded') {
-    return { kind: 'error', code: job.status.toUpperCase(), retryable: false, message: `任务已${job.status === 'cancelled' ? '取消' : '因题目更新被替换'}` };
+    // A stale lesson patch records why it was set aside; the student must not be told the topic changed when it did not.
+    const reason = (job.error as { message?: string } | null)?.message;
+    return { kind: 'error', code: job.status.toUpperCase(), retryable: false, message: reason ?? `任务已${job.status === 'cancelled' ? '取消' : '因题目更新被替换'}` };
   }
   return null; // 仍在排队/执行
 }

@@ -4,6 +4,7 @@ import { compactHistory, mergeSummary, protectedHistoryStart, retireSummaryNotes
 import { ResultCache } from '../src/lib/result-cache';
 import { initialCounters, recordUsage } from '../src/agent/limits';
 import { modelUsage } from '../src/lib/model';
+import { estimateTokens } from '../src/lib/token-budget';
 
 const row = (i: number): HistoryRow => ({ id: `m${i}`, createdAt: new Date(i * 1000), role: i % 2 ? 'assistant' : 'user',
   content: i === 0 ? '约定：请先用图像解释。条件 $x>0$。' : `第${i}条讨论：` + '对称轴两侧同高度点互为镜像。'.repeat(10) });
@@ -169,4 +170,54 @@ test('缓存命中量单独记录，不从输入用量或窗口占用中扣减�
   recordUsage(counters, modelUsage({ inputTokens: 10000, outputTokens: 200, cachedInputTokens: 8000 }));
   assert.equal(counters.tokens.input, 10000); assert.equal(counters.tokens.cachedInput, 8000);
   assert.equal(modelUsage({ inputTokens: 100 }).cachedInputTokens, undefined);
+});
+
+test('摘要超出预算时只去掉必要的条目：先一般过程，再最早的未解决问题，并留下可回读索引；逐字事实不丢', () => {
+  const question = (i: number) => ({ kind: 'open_question' as const, text: `未解决问题${i}：` + '为什么这一步要这样变形，和前面学过的有什么关系？'.repeat(4), refs: [`m${i}`] });
+  const fact = { kind: 'constraint' as const, text: '条件', refs: ['m0'], quote: '对称轴' };
+  const rows = Array.from({ length: 6 }, (_, i) => ({ ...row(i), content: `对称轴 讨论${i}` }));
+  const previous = { notes: [question(1), question(2), question(3)] };
+  const raw = { notes: [{ kind: 'progress', text: '一般过程：' + '换了两个例子，学生跟着各算了一遍。'.repeat(8), refs: ['m5'] }, question(4), question(5), fact] };
+  const size = (notes: unknown[]) => estimateTokens({ notes });
+  const index = (count: number, refs: string[]) => ({ kind: 'open_question', text: `此处引用的${count}个较早的未解决问题没有装进摘要，也尚未确认解决；相关时按引用回读原消息。`, refs });
+  const processIndex = { kind: 'progress', text: '另有1处较早的一般过程没有装进摘要；需要时按引用回读原消息。', refs: ['m5'] };
+  assert.equal(mergeSummary(raw, previous, rows, 100000).notes.length, 7);
+  // 只差一点：只去掉一般过程，未解决问题全部保留。
+  const little = mergeSummary(raw, previous, rows, size([question(1), question(2), question(3), question(4), question(5), fact]) + size([processIndex]));
+  assert.ok(!little.notes.some((n) => n.text.startsWith('一般过程')), '一般过程最先去掉');
+  assert.equal(little.notes.filter((n) => n.kind === 'open_question').length, 5);
+  // 差得多：再去掉最早的两个未解决问题，来源留在索引里。
+  const tight = mergeSummary(raw, previous, rows, size([question(3), question(4), question(5), fact]) + size([index(2, ['m1', 'm2']), processIndex]));
+  assert.ok(tight.notes.some((n) => n.kind === 'constraint' && n.quote === '对称轴'), '逐字事实不丢');
+  for (const text of ['一般过程', '未解决问题1：', '未解决问题2：']) assert.ok(!tight.notes.some((n) => n.text.startsWith(text)), `${text} 被去掉`);
+  for (const i of [3, 4, 5]) assert.ok(tight.notes.some((n) => n.text.startsWith(`未解决问题${i}：`)), `未解决问题${i} 保留`);
+  assert.deepEqual(tight.notes.filter((n) => n.kind === 'progress').flatMap((n) => n.refs), ['m5']);
+  const kept = mergeSummary({ notes: [] }, { notes: tight.notes }, [], 100000);
+  assert.ok(kept.notes.some((n) => n.kind === 'open_question' && n.refs.join() === 'm1,m2'), '索引与未解决问题同类，下一次重摘要时仍然保留');
+  assert.equal(previous.notes.length, 3, '原检查点不被变更');
+});
+
+test('只剩逐字事实仍然超出默认预算时，在更高的上限内保留，而不是之后每轮都失败', () => {
+  const facts = ['m0', 'm1', 'm2', 'm3'].map((id, i) => ({ kind: 'constraint' as const, text: `条件${i}`, refs: [id], quote: `条件${i}` }));
+  const rows = facts.map((f, i) => ({ ...row(i), content: `${f.quote} 说明` }));
+  const size = estimateTokens({ notes: facts });
+  assert.deepEqual(mergeSummary({ notes: facts.slice(2) }, { notes: facts.slice(0, 2) }, rows, size - 1, size).notes, facts);
+  assert.throws(() => mergeSummary({ notes: facts.slice(2) }, { notes: facts.slice(0, 2) }, rows, size - 1), /超出压缩预算/);
+});
+
+test('窗口还有余量时，压缩放不下逐字事实不终止本轮；到上限才停下并给出学生能照做的提示', async () => {
+  const history = Array.from({ length: 30 }, (_, i) => row(i));
+  const cost = history.map((r) => estimateTokens({ role: r.role, content: r.content })).reduce((sum, n) => sum + n, 0);
+  let calls = 0;
+  const base = { protectedFrom: row(24), previous: null, fixedTokens: 500, outputReserve: 300, ratio: 0.8, summaryTokens: 200, save: async () => {},
+    // 一条放不进摘要预算的逐字事实：重试模型解决不了。文字各不相同，分词器无法把它合并成少量 token。
+    summarize: async (_previous: unknown, selected: HistoryRow[]) => { calls++; return { coverage: coverage(selected),
+      notes: [{ kind: 'constraint', text: Array.from({ length: 40 }, (_, i) => `第${i}点：对称轴两侧同高点互为镜像，纵坐标都是${i * 3}。`).join('').slice(0, 600),
+        refs: ['m0'], quote: '约定：请先用图像解释。' }] }; } };
+  // 每次调用用新的分页生成器：同一个生成器读完一次就空了。
+  const roomy = await compactHistory({ ...base, pages: pages(history), inputLimit: 800 + cost + 50 });
+  assert.equal(roomy.rows.length, 30); assert.equal(roomy.checkpoint, null);
+  assert.equal(roomy.skippedCompactions, 1); assert.equal(calls, 1);
+  await assert.rejects(compactHistory({ ...base, pages: pages(history), inputLimit: 800 + cost - 100 }), /新建对话继续/);
+  assert.equal(calls, 2, '同一趟里不为同一次容量失败多付一次摘要调用');
 });

@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { conversationService } from '../../../services/conversation.service';
 import { json, requireUser, withRoute } from '../../../lib/http';
+import { rateLimit } from '../../../lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,6 +32,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   return withRoute(req, async () => {
     const { userId } = await requireUser(req);
+    // 会话行只增不删：按用户限 30 次/分钟
+    rateLimit(`conversations:${userId}`, { points: 30, windowMs: 60_000 });
     const body = CreateConversationBody.parse(await req.json().catch(() => ({})));
     return json(await conversationService.create(userId, body));
   });

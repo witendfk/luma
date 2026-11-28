@@ -21,14 +21,15 @@ export const useAuthStore = defineStore('auth', () => {
     const pendingLogin = ++loginVersion;
     const result = await authApi.login(code);
     if (pendingLogin !== loginVersion) throw new Error('登录状态已变化，请重试');
-    setToken(result.token);
+    setToken(result.token, result.userId);
     await refreshMe();
     if (getToken() !== result.token || !loggedIn.value) throw new Error('登录状态已变化，请重试');
   }
 
   async function refreshMe(): Promise<void> {
     if (!getToken()) {
-      clearToken();
+      // 启动时没有登录态多半是上次过期后凭据已被清掉，不是主动退出：保留未同步的草稿。
+      clearToken('expired');
       return;
     }
     const version = sessionVersion();

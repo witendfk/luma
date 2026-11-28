@@ -10,6 +10,7 @@ import { SummarySource } from '../src/jobs/summary-card-contract';
 import { KnowledgeNote } from '../src/jobs/knowledge-note-contract';
 import { intervalNote } from './fixtures/knowledge-note';
 import { projectMaterialTasks } from '../src/services/material-tasks';
+import { LearningCompletedEvent } from '@luma/shared';
 
 test('Gemini路由按服务端协议配置选择，不对失败请求自动换接口重发', () => {
   assert.equal(imageApiStyle('gemini-3-pro-image', 'https://gateway.example/v1'), 'openai_chat');
@@ -46,6 +47,11 @@ test('真实HTTP适配装配：密钥仅发配置地址，关闭重定向、单�
 test('手记须有真实教学来源，构图不能退回纯文字卡', () => {
   assert.equal(SummarySource.safeParse({ revisionId: 'r', subjectText: '数列', messages: [] }).success, false);
   assert.equal(KnowledgeNote.safeParse(intervalNote).success, true);
+});
+
+test('完成事件不携带任务，手记必须由学生显式点击后创建', () => {
+  const completion = LearningCompletedEvent.parse({ type: 'learning.completed', id: 'summary:u:r:n', runId: 'run', subjectRevisionId: 'r', routeId: 'route', nodeId: 'node', objective: '理解变化率', routeCompleted: false });
+  assert.equal(completion.jobId, undefined);
 });
 
 test('总结材料卡保持原位、失败重试只保留最新状态，未发布图片不暴露', () => {

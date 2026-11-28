@@ -10,3 +10,7 @@ export function getJob(id: string): Promise<JobView> {
 export function retryJob(id: string): Promise<JobView> {
   return request<JobView>({ method: 'POST', path: `/api/jobs/${id}/retry` });
 }
+
+export function requestSummaryCard(conversationId: string, completionId: string): Promise<import('@luma/shared').SummaryCardRequestView> {
+  return request({ method: 'POST', path: `/api/conversations/${encodeURIComponent(conversationId)}/summary-cards`, data: { completionId } });
+}

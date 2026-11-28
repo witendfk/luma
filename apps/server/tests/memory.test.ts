@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MemoryOperation, memoryScopeKey, memoryVisible, memoryStatus } from '../src/agent/teaching-memory';
+import { MemoryOperation, memoryScopeKey, memoryVisible, memoryStatus, evidencePack, fitEvidence, EVIDENCE_TOKENS } from '../src/agent/teaching-memory';
+import { estimateTokens } from '../src/lib/token-budget';
+import { db } from '../src/lib/db';
+import { replaceMethod } from './helpers/mock';
 import { MessageReadOptions, boundedRead, normalizeHistoryQuery } from '../src/agent/history-reader';
 import { initialReadback, observeReadback, validateReadback } from '../src/agent/readback';
 import type { TurnPolicy } from '../src/agent/policy';
@@ -64,4 +67,27 @@ test('续读必须连续，题干更正不能被普通历史读取解除', () =>
   frame.conditionCorrection = true;
   assert.equal(validateReadback(frame, { disposition: 'finish', text: '接着算' })!.ok, false);
   assert.equal(validateReadback(frame, { disposition: 'wait_user', text: '请先修改核对题干。', clarification: { reason: 'subject_correction', question: '请先修改核对题干。' } }), null);
+});
+
+test('教学记录超出装配预算时先淘汰最早的候选，再淘汰最早的有效条目；冲突始终保留', () => {
+  const note = (id: string, status: string) => ({ id, status });
+  const items = [note('c0', 'conflicted'), note('a1', 'active'), note('k2', 'candidate'), note('a3', 'active'), note('k4', 'candidate')];
+  assert.deepEqual(fitEvidence(items, (list) => list.length > 3), { items: [items[0], items[1], items[3]], dropped: 2 });
+  assert.deepEqual(fitEvidence(items, () => false), { items, dropped: 0 });
+  assert.equal(fitEvidence([note('c', 'conflicted'), note('c2', 'conflicted')], (list) => list.length > 1), null);
+});
+
+test('evidencePack 装不下的更早条目被淘汰并注明数量，有效条目尽量保留，不再整包抛错', async (t) => {
+  replaceMethod(t, db.subjectRevision, 'findFirst', async () => ({ id: 'r', subjectId: 's', version: 1 }));
+  const notes = Array.from({ length: 60 }, (_, i) => ({ id: `n${i}`, version: 1, kind: i % 3 ? 'difficulty' : 'request', text: '学生尝试的步骤与想法。'.repeat(30),
+    status: i % 3 ? 'candidate' : 'active', sourceKind: 'student_statement', evidence: [], scope: {}, containsSolution: false, verificationRef: null, createdAt: new Date(i * 1000) }));
+  replaceMethod(t, db.teachingMemory, 'findMany', async () => notes);
+  const pack = await evidencePack({ userId: 'u', conversationId: 'c', policy });
+  assert.ok(pack);
+  assert.ok(pack!.items.length < 60 && pack!.truncated?.dropped === 60 - pack!.items.length);
+  assert.ok(estimateTokens(pack) <= EVIDENCE_TOKENS);
+  assert.ok(notes.filter((n) => n.status === 'active').every((n) => pack!.items.some((item) => item.id === n.id)), '有效条目全部保留');
+  const candidates = notes.filter((n) => n.status === 'candidate');
+  assert.ok(pack!.items.some((item) => item.id === candidates.at(-1)!.id), '最新的候选保留');
+  assert.ok(!pack!.items.some((item) => item.id === candidates[0]!.id), '最早的候选先淘汰');
 });

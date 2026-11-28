@@ -8,6 +8,7 @@ import { previewRoot, selectPreviewTopic, recognizeAttachments, setRecognition, 
 import { previewAttachment } from '@/utils/attachments';
 import { actOnRecognition, previewRemoteAttachments } from '@/api/uploads';
 import { sessionVersion } from '@/utils/token';
+import { ownsDraft, settlePendingTurn, stashPendingTurn, takePendingTurn } from '@/utils/chat-draft';
 import PreviewNotice from '@/components/PreviewNotice.vue';
 import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue';
 import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app';
@@ -79,6 +80,8 @@ const topicNavigation = computed(() => previewMeta.value ?? (store.subjects.leng
 const unit = computed(() => (previewMeta.value?.intent ?? store.subject?.type) === 'knowledge' ? '部分' : '题');
 const nextTopic = computed(() => { const root = previewMeta.value; const index = root?.topics?.findIndex((topic) => topic.id === root.activeTopicId) ?? -1; return root?.topics?.[index + 1]; });
 const draft = ref('');
+let draftOwner: string | null | undefined; // 输入框里的草稿属于哪个会话；新页面实例的空输入不属于任何会话
+let sentSession: number | undefined; // 暂存的待发送文字属于哪一次登录态
 const exerciseFocus = ref<{ artifactId: string; artifactVersion: number; attemptId: string; exerciseId: string; heading: string } | null>(null);
 const lessonFocus = ref<{ artifactId: string; artifactVersion: number; sectionId?: string; heading: string } | null>(null);
 let preparedAction: TurnRequest['action'], preparedQuestion = '';
@@ -118,7 +121,8 @@ const subquestions = computed(() => store.subject?.subquestions ?? []);
 const activePart = computed(() => subquestions.value[store.subject?.activeSubquestionIndex ?? 0]);
 const confirmLabel = computed(() => store.subject?.content.intent === 'practice' ? '确认范围，开始练习' : isKnowledge.value ? '确认范围，开始讲解' : '题目无误，继续');
 onHide(() => { if (!UI_MOCK) void store.saveDraft(draft.value).catch(() => { store.error = '草稿暂未保存，请重试'; }); pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); });
-onUnload(() => { pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); if (!previewStudy.value) store.stopStream(); });
+// 离开页面前先存一次草稿：只存属于当前会话的，失败静默。
+onUnload(() => { pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); if (!UI_MOCK && ownsDraft(draftOwner, store.currentId)) void store.saveDraft(draft.value).catch(() => {}); if (!previewStudy.value) store.stopStream(); });
 onLoad(async (query) => {
   try {
     if (query?.id) {
@@ -139,6 +143,8 @@ onLoad(async (query) => {
         if ((query.sectionId && !section) || material.subjectRevisionId !== store.subject?.id || (query.artifactVersion && Number(query.artifactVersion) !== material.version)) throw new Error('讲解对应的题目已经修改，请阅读新版讲解');
         lessonFocus.value = { artifactId: query.artifactId, artifactVersion: material.version, sectionId: section?.id, heading: section?.heading ?? material.content.lesson?.title ?? '当前讲解' };
       }
+      // 上次因登录过期没发出去的文字：回到它所属的会话时放回输入框。带着问题跳进来的，以跳转的问题为准。
+      if (!query.question) restorePendingTurn();
       if (query.question) { try { draft.value = decodeURIComponent(query.question); } catch { draft.value = query.question; } }
       if (query.action === 'generate_lesson' || query.action === 'generate_practice') { preparedAction = query.action; preparedQuestion = draft.value; }
       if (query.practiceMode === 'ensure' && preparedAction === 'generate_practice' && lessonFocus.value && !lessonFocus.value.sectionId) preparedPracticeMode = 'ensure';
@@ -151,9 +157,10 @@ function scrollToEnd(): void {
   scrollTarget.value = '';
   void nextTick(() => { if (followOutput.value) scrollTarget.value = 'thread-end'; });
 }
-let scrollSample = 0;
+let scrollSample = 0, threadScrollTop = 0;
 function onThreadScroll(event: { detail: { scrollTop: number; scrollHeight: number } }): void {
   const sample = ++scrollSample;
+  threadScrollTop = event.detail.scrollTop;
   const query = uni.createSelectorQuery().in(instance?.proxy);
   query.select('.thread-scroll').boundingClientRect((rect) => {
     if (sample !== scrollSample || !pageActive || !rect || Array.isArray(rect) || rect.height === undefined) return;
@@ -161,13 +168,24 @@ function onThreadScroll(event: { detail: { scrollTop: number; scrollHeight: numb
     if (followOutput.value) newOutput.value = false;
   }).exec();
 }
-watch(() => store.messages.map((message) => message.text).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
+// 前插的更早消息不算新回复：文本只从已加载的更早消息之后算起，前插不会触发跟底或“查看新回复”。
+watch(() => store.messages.slice(store.olderCount).map((message) => message.text).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
   if (followOutput.value) scrollToEnd(); else newOutput.value = true;
 });
+// 回到顶部时加载更早的一页。前插会把正在看的内容往下推：还在顶部就锚回前插前的第一条；等待期间已经滚远的保持原位（50 与 scroll-view 默认 upper-threshold 一致）。
+async function loadOlder(): Promise<void> {
+  const anchor = store.messages[0]?.id;
+  await store.loadOlderMessages();
+  if (!pageActive || !anchor || store.messages[0]?.id === anchor || threadScrollTop > 50) return;
+  scrollTarget.value = '';
+  void nextTick(() => { if (pageActive) scrollTarget.value = `msg-${anchor}`; });
+}
 watch(() => store.currentId, () => { followOutput.value = true; newOutput.value = false; editorOpen.value = false; editorError.value = ''; summaryOpen.value = false; saved.value = false; });
 watch(() => store.subject?.id, () => { endFocus(); summaryOpen.value = false; processOpen.value = false; syncPreview(); });
 watch(() => store.generating, (value) => { if (!value) syncPreview(); });
 watch(draft, (value) => {
+  // 进到输入框的内容（服务端草稿、继续学习、学生输入）都归属于当时所在的会话；离开时只保存归属一致的草稿。
+  draftOwner = store.currentId;
   if (!UI_MOCK || switchingTopic.value || !activeTopic.value) return;
   try { saveTopicDraft(activeTopic.value.id, value); } catch { uni.showToast({ title: '草稿暂未保存，请勿退出', icon: 'none' }); }
 }, { flush: 'sync' });
@@ -194,9 +212,18 @@ async function onSend(): Promise<void> {
     finally { resolvingPractice.value = false; }
   }
   targetJobId.value = '';
+  // 发送前暂存：这一轮若因登录过期没发出去，重新登录后回到同一个会话时恢复到输入框。
+  const sentAt = sessionVersion();
+  stashPendingTurn(text, store.currentId); sentSession = sentAt;
   await store.send(text, text === preparedQuestion ? preparedAction : undefined, 'question', undefined, undefined, { ...(exerciseFocus.value ?? lessonFocus.value ?? {}), ...(ensure ? { practiceMode: 'ensure' as const } : {}) });
+  // 本轮因登录过期或退出作废：输入框原样保留，暂存的文字留给重新登录后恢复。
+  if (sentAt !== sessionVersion()) return;
   if (!store.error) { draft.value = ''; preparedAction = undefined; preparedQuestion = ''; preparedPracticeMode = undefined; }
 }
+// 本轮被服务端接收（开始运行）或结束：登录态没变就清掉暂存；登录过期时会话已变，暂存保留待恢复。
+watch(() => store.currentRunId || !store.generating, (settled) => {
+  if (settled && sentSession !== undefined) { settlePendingTurn(sentSession); sentSession = undefined; }
+});
 async function onConfirm(): Promise<void> {
   if (busy.value) return;
   busy.value = true;
@@ -232,7 +259,7 @@ function openConversation(id: string): void {
   if (id === store.currentId) return;
   endFocus();
   saved.value = false;
-  void openLearning(id).catch((err) => { store.error = err.message; });
+  void openLearning(id).then(restorePendingTurn, (err) => { store.error = err.message; });
 }
 function edit(): void {
   if (store.generating || store.confirmingSubject || store.editingSubject) return;
@@ -285,13 +312,19 @@ function syncPreview(): void {
   const root = previewRoot(store.currentId);
   previewMeta.value = root?.attachments?.length ? root : null;
 }
+// 上次因登录过期没发出去的文字：回到它所属的会话时放回输入框并清掉暂存。
+function restorePendingTurn(): void {
+  const pending = takePendingTurn(store.currentId);
+  if (pending) draft.value = pending;
+}
 async function openLearning(id: string, topicId?: string): Promise<void> {
   clearTimeout(recognitionTimer);
   const root = UI_MOCK ? previewRoot(id) : undefined;
   switchingTopic.value = true;
   try {
     if (root?.topics?.length && (topicId || root.id !== id)) selectPreviewTopic(root.id, topicId ?? id);
-    if (!UI_MOCK && store.currentId && store.currentId !== id) await store.saveDraft(draft.value);
+    // 新页面实例的输入框恒为空：只有草稿确实属于 store 里的会话时才替它保存，否则会把上一个会话的草稿写成空串。
+    if (!UI_MOCK && store.currentId && store.currentId !== id && ownsDraft(draftOwner, store.currentId)) await store.saveDraft(draft.value);
     await store.open(root?.id ?? id);
     if (!UI_MOCK && topicId && topicId !== store.activeSubjectId) await store.switchSubject(topicId, store.progress?.draft ?? '');
     syncPreview(); draft.value = UI_MOCK ? activeTopic.value?.draft ?? '' : store.progress?.draft ?? '';
@@ -358,8 +391,9 @@ function simulate(): void {
       </view>
     </view>
     <view v-if="store.archivedAt" class="archive-notice"><LumaIcon name="archive" :size="14" /><text>这段对话已归档，继续提问会恢复到最近学习。</text></view>
-    <scroll-view class="thread-scroll" scroll-y :scroll-into-view="scrollTarget" :scroll-with-animation="false" @scroll="onThreadScroll">
+    <scroll-view class="thread-scroll" scroll-y :scroll-into-view="scrollTarget" :scroll-with-animation="false" @scroll="onThreadScroll" @scrolltoupper="loadOlder">
       <view class="thread">
+        <view v-if="store.loadingOlder" class="older-state"><view class="pulse" /><text>正在加载更早的消息…</text></view>
         <LearningRoute v-if="!UI_MOCK && store.learningRoute && !lessonFocus && !exerciseFocus" :route="store.learningRoute" :disabled="store.reconnecting || store.needsReconnect || store.generating || store.waitingJob || store.stopping || store.updatingRoute || store.editingSubject" @action="routeAction" @continue="continueRoute" />
         <view v-if="!UI_MOCK && sourceIds.length" class="source-attachments">
           <view class="source-heading"><text>已添加 {{ sourceIds.length }} 张图片</text><button @tap="previewRemoteAttachments(sourceIds)">查看原图</button></view>
@@ -390,9 +424,13 @@ function simulate(): void {
           <view v-if="summaryOpen" class="summary-details"><view class="subject-text"><StudyText :text="store.subject.content.text ?? ''" /></view><view v-if="activePart" class="check-note"><StudyText :text="`当前小问：${activePart}`" /></view><button class="edit-action" :disabled="store.generating || store.confirmingSubject" @tap="edit">{{ isKnowledge ? '修改学习范围' : '修改题目' }}</button></view>
         </view>
         <view v-if="!store.messages.length && !store.subject && !previewMeta && !store.recognition" class="empty"><text class="empty-symbol">✳</text><text>从你卡住的那一步，开始。</text><text class="empty-caption">写下题目或知识点，我陪你一起想。</text></view>
-        <view v-for="msg in store.messages" :key="msg.id">
+        <view v-for="msg in store.messages" :key="msg.id" :id="`msg-${msg.id}`">
           <MessageBubble :role="msg.role" :text="msg.text" :reply="msg.reply" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
-          <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id" />
+          <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id"
+            :has-task="store.materialTasks.some(t => t.type === 'summary_card' && t.runId === msg.completion?.runId)"
+            :disabled="msg.completion.subjectRevisionId !== store.subject?.id"
+            :requesting="store.requestingSummaryId === msg.completion.id" :error="store.summaryErrors[msg.completion.id]"
+            @generate="store.generateSummary(msg.completion)" />
           <view v-for="task in cardsByMessage[msg.id] || []" :id="`material-${task.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`" :key="task.id"><MaterialTaskCard :task="task" :busy="store.generating || store.waitingJob" :retrying="task.jobId === store.retryingJobId" :can-stop="!task.historical && store.waitingJob" @open="openTask(task)" @retry="retryTask(task)" @stop="onStop" /></view>
         </view>
         <view v-if="unanchoredTarget" :id="`material-${unanchoredTarget.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`"><MaterialTaskCard :task="unanchoredTarget" :busy="store.generating || store.waitingJob" :retrying="unanchoredTarget.jobId === store.retryingJobId" @open="openTask(unanchoredTarget)" @retry="retryTask(unanchoredTarget)" /></view>
@@ -438,7 +476,8 @@ function simulate(): void {
 .toolbar-actions button[disabled] { opacity:.45; }
 .archive-notice { display:flex; align-items:center; gap:14rpx; padding:18rpx 32rpx; flex-shrink:0; color:#8c9279; background:#eef0e6; font-size:21rpx; line-height:1.8; }
 .thread-scroll { flex:1; height:0; min-height:0; }
-.thread { padding:36rpx 32rpx 0; }
+.thread { position:relative; padding:36rpx 32rpx 0; }
+.older-state { position:absolute; top:0; left:0; right:0; height:36rpx; display:flex; align-items:center; justify-content:center; gap:12rpx; color:#94a086; font-size:21rpx; }
 .empty { display:flex; flex-direction:column; align-items:center; gap:24rpx; padding:100rpx 20rpx; font-size:28rpx; color:#6a7d5d; }
 .empty-symbol { font-size:48rpx; color:#92a27c; }
 .empty-caption { font-size:23rpx; color:#a1ad94; }

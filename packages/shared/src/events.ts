@@ -101,7 +101,9 @@ export const RunCancelledEvent = z.object({
 
 export const LearningCompletedEvent = z.object({
   type: z.literal('learning.completed'), id: z.string(), runId: RunId, subjectRevisionId: z.string(),
-  routeId: z.string(), nodeId: z.string(), objective: z.string(), routeCompleted: z.boolean(), jobId: z.string(),
+  routeId: z.string(), nodeId: z.string(), objective: z.string(), routeCompleted: z.boolean(),
+  /** Legacy completions may already have a task; new completions only offer an entry. */
+  jobId: z.string().optional(),
 });
 export type LearningCompletedEvent = z.infer<typeof LearningCompletedEvent>;
 

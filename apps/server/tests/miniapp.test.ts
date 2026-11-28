@@ -600,3 +600,216 @@ test('知识点通过事件不锁输入；总结卡独立只读轮询，刷新�
   chat.reset(); stream.onEvent(completion); assert.equal(chat.completedLearning, null, 'late event must not affect the next conversation');
   chat.$dispose();
 });
+
+test('回到顶部按游标前插更早的消息并推进游标；重复调用不重复请求，新一轮发送不作废这次加载', async () => {
+  const reads: Array<string | undefined> = [];
+  let finishOlder!: (value: any) => void;
+  const sandbox = miniappSandbox({
+    '@/api/conversations': {
+      getConversation: async () => ({ conversation: { id: 'c', title: '长对话', activeSubjectId: 's' }, artifacts: [] }),
+      listMessages: (_id: string, cursor?: string, subjectId?: string) => {
+        reads.push(cursor); assert.equal(subjectId, 's');
+        return cursor ? new Promise((resolve) => { finishOlder = resolve; })
+          : Promise.resolve({ items: [{ id: 'latest', role: 'user', status: 'complete', content: { blocks: [{ type: 'text', text: '最近的问题' }] } }], nextCursor: 'cursor-1' });
+      },
+    },
+    '@/utils/sse': { openTurnStream: () => ({ abort() {} }) },
+  }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
+  await chat.refresh();
+  assert.deepEqual(chat.messages.map((m: any) => m.id), ['latest']); assert.equal(chat.olderCursor, 'cursor-1'); assert.equal(reads.length, 1);
+  const loading = chat.loadOlderMessages();
+  await chat.loadOlderMessages(); // 加载中直接返回
+  assert.equal(reads.length, 2); assert.equal(reads[1], 'cursor-1'); assert.equal(chat.loadingOlder, true);
+  await chat.send('新问题'); // messageVersion 加一，不该作废这次加载
+  finishOlder({ items: [{ id: 'older', role: 'assistant', runId: 'run-old', status: 'complete', content: { blocks: [{ type: 'text', text: '更早的回复' }] } }], nextCursor: null });
+  await loading;
+  assert.deepEqual([...chat.messages].slice(0, 2).map((m: any) => m.id), ['older', 'latest']);
+  assert.equal(chat.messages.length, 3); assert.equal(chat.messages[2].text, '新问题'); assert.equal(chat.messages[0].text, '更早的回复');
+  assert.equal(chat.olderCursor, null); assert.equal(chat.olderCount, 1); assert.equal(chat.loadingOlder, false);
+  await chat.loadOlderMessages(); assert.equal(reads.length, 2); // 没有更多了
+  chat.$dispose();
+});
+
+test('拉取更早消息期间切换会话、换账号或 refresh 换过列表，迟到的旧消息和游标都被丢弃', async () => {
+  let finish!: (value: any) => void, window = '';
+  const stale = { items: [{ id: 'stale-older', role: 'assistant', status: 'complete', content: { blocks: [{ type: 'text', text: '迟到的旧消息' }] } }], nextCursor: null };
+  const sandbox = miniappSandbox({ '@/api/conversations': {
+    getConversation: async (id: string) => ({ conversation: { id, title: id, lastActiveAt: '2026-11-27T00:00:00.000Z' }, artifacts: [] }),
+    // window 非空表示最新一页已经换成了另一批消息
+    listMessages: (_id: string, cursor?: string) => cursor ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve({ items: [{ id: `${window || _id}-latest`, role: 'user', status: 'complete', content: { blocks: [{ type: 'text', text: _id }] } }], nextCursor: 'cursor' }),
+  } }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const tokens = sandbox.load('@/utils/token'); tokens.setToken('account-A');
+  const chat = sandbox.load('@/stores/conversation').useConversationStore();
+  await chat.open('first');
+  const switching = chat.loadOlderMessages();
+  await chat.open('second');
+  finish(stale); await switching;
+  assert.deepEqual([...chat.messages].map((m: any) => m.id), ['second-latest']); assert.equal(chat.olderCursor, 'cursor'); assert.equal(chat.loadingOlder, false);
+  const expiring = chat.loadOlderMessages();
+  tokens.setToken('account-B');
+  finish(stale); await expiring;
+  assert.equal(chat.messages.length, 0); assert.equal(chat.olderCursor, null); assert.equal(chat.loadingOlder, false);
+  chat.currentId = 'third'; await chat.refresh();
+  const replaced = chat.loadOlderMessages();
+  window = 'slid'; await chat.refresh(); // 拉取期间列表被换成了另一页
+  finish(stale); await replaced;
+  assert.deepEqual([...chat.messages].map((m: any) => m.id), ['slid-latest']); assert.equal(chat.olderCursor, 'cursor');
+  chat.$dispose();
+});
+
+test('登录过期只清登录态并保留草稿、提示一次回登录页；主动退出才清草稿', () => {
+  const storage = storageMock(), calls: string[] = [];
+  const sandbox = miniappSandbox({}, { uni: { ...storage, showToast: (options: any) => calls.push(`toast:${options.title}`), reLaunch: (options: any) => calls.push(`relaunch:${options.url}`) } });
+  const tokens = sandbox.load('@/utils/token');
+  tokens.setToken('account-A', 'user-A');
+  storage.setStorageSync('luma_draft:practice:p1', '未同步的作答'); storage.setStorageSync('luma_ui_draft:home', '首页输入');
+  storage.setStorageSync('luma_draft:pending-turn', { conversationId: 'c', text: '没发出去的问题' });
+  const version = tokens.sessionVersion();
+  tokens.clearToken('expired');
+  assert.equal(tokens.getToken(), null); assert.ok(tokens.sessionVersion() > version);
+  assert.equal(storage.getStorageSync('luma_draft:practice:p1'), '未同步的作答'); assert.equal(storage.getStorageSync('luma_ui_draft:home'), '首页输入');
+  assert.deepEqual(storage.getStorageSync('luma_draft:pending-turn'), { conversationId: 'c', text: '没发出去的问题' }); assert.equal(storage.getStorageSync('luma_user'), 'user-A');
+  assert.deepEqual(calls, ['toast:登录已过期，请重新登录', 'relaunch:/pages/login/index']);
+  // 凭据已经清掉之后再到的 401：内存照样重置，但不重复提示、不重复跳转
+  const cleared = tokens.sessionVersion(); tokens.clearToken('expired');
+  assert.ok(tokens.sessionVersion() > cleared); assert.equal(calls.length, 2); assert.equal(storage.getStorageSync('luma_draft:practice:p1'), '未同步的作答');
+  // 主动退出：照旧清掉草稿
+  tokens.setToken('account-A', 'user-A'); tokens.clearToken();
+  for (const key of ['luma_draft:practice:p1', 'luma_ui_draft:home', 'luma_draft:pending-turn', 'luma_user']) assert.equal(storage.values.has(key), false, key);
+  assert.equal(calls.length, 2);
+});
+
+test('会话清理监听器拿到清理原因：登录过期是 expired，主动退出是 logout', () => {
+  const storage = storageMock(), seen: string[] = [];
+  const sandbox = miniappSandbox({}, { uni: storage });
+  const tokens = sandbox.load('@/utils/token');
+  tokens.setToken('account-A', 'user-A');
+  tokens.onSessionCleared((reason: string) => seen.push(reason));
+  tokens.clearToken('expired'); tokens.clearToken();
+  assert.deepEqual(seen, ['expired', 'logout']);
+});
+
+test('并发请求同时遇到 401 只提示一次、只跳一次登录页', async () => {
+  const storage = storageMock(), calls: string[] = [];
+  const sandbox = miniappSandbox({ '@/config': { API_BASE: 'https://test.invalid' } }, { uni: { ...storage,
+    request: (options: any) => options.success({ statusCode: 401, data: { ok: false, error: { code: 'UNAUTHENTICATED', message: '请先登录', retryable: false } } }),
+    showToast: (options: any) => calls.push(`toast:${options.title}`), reLaunch: (options: any) => calls.push(`relaunch:${options.url}`),
+  } });
+  sandbox.load('@/utils/token').setToken('account-A');
+  const transport = sandbox.load('@/utils/request');
+  const results = await Promise.allSettled([transport.request({ method: 'GET', path: '/api/conversations' }), transport.request({ method: 'GET', path: '/api/notebook' })]);
+  assert.equal(results.filter((result) => result.status === 'rejected').length, 2);
+  assert.equal(sandbox.load('@/utils/token').getToken(), null);
+  assert.deepEqual(calls, ['toast:登录已过期，请重新登录', 'relaunch:/pages/login/index']);
+});
+
+test('流式发送遇到 401：提示并回登录页，会话被重置且不报错，发送前暂存的文字保留', () => {
+  const storage = storageMock(), calls: string[] = [];
+  let task: any;
+  const sandbox = miniappSandbox({ '@/config': { API_BASE: 'https://test.invalid' } }, {
+    uni: { ...storage, showToast: (options: any) => calls.push(`toast:${options.title}`), reLaunch: (options: any) => calls.push(`relaunch:${options.url}`) },
+    wx: { request: (options: any) => { task = options; return { onChunkReceived(cb: any) { task.chunk = cb; }, onHeadersReceived(cb: any) { task.headers = cb; }, abort() {} }; } },
+  });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); const drafts = sandbox.load('@/utils/chat-draft');
+  sandbox.load('@/utils/token').setToken('account-A');
+  chat.currentId = 'c'; chat.messages = [{ id: 'u', role: 'user', text: '上一问' }];
+  drafts.stashPendingTurn('登录过期时没发出去的问题', 'c');
+  void chat.send('登录过期时没发出去的问题');
+  const body = JSON.stringify({ ok: false, error: { code: 'UNAUTHENTICATED', message: '请先登录', retryable: false } });
+  task.headers({ statusCode: 401 }); task.chunk({ data: body }); task.success({ statusCode: 401, data: body });
+  assert.deepEqual(calls, ['toast:登录已过期，请重新登录', 'relaunch:/pages/login/index']);
+  assert.equal(chat.currentId, null); assert.equal(chat.messages.length, 0); assert.equal(chat.error, '');
+  drafts.settlePendingTurn(0); // 旧登录态的“本轮结束”不能清掉暂存
+  assert.equal(drafts.takePendingTurn('c'), '登录过期时没发出去的问题');
+  chat.$dispose();
+});
+
+test('同一账号重新登录保留草稿，换了账号或拿不到 userId 才清；登录结果里的 userId 传给 setToken', async () => {
+  const storage = storageMock(), calls: string[] = [];
+  let userId = 'user-A';
+  const sandbox = miniappSandbox({ '@/api/auth': {
+    login: async () => ({ userId, token: `token-${userId}-${calls.length}`, expiresAt: '2026-12-27T00:00:00.000Z' }),
+    me: async () => ({ id: userId, nickname: '同学', avatarUrl: null, createdAt: '2026-11-27T00:00:00.000Z' }),
+    logout: async () => undefined,
+  } }, { uni: { ...storage, showToast: (options: any) => calls.push(`toast:${options.title}`), reLaunch: (options: any) => calls.push(`relaunch:${options.url}`) } });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const tokens = sandbox.load('@/utils/token'); const auth = sandbox.load('@/stores/auth').useAuthStore();
+  await auth.loginWithCode('code');
+  storage.setStorageSync('luma_draft:home', '自己的问题'); storage.setStorageSync('luma_draft:practice:p1', '作答');
+  assert.equal(storage.getStorageSync('luma_user'), 'user-A'); assert.equal(auth.loggedIn, true);
+  tokens.clearToken('expired');
+  assert.equal(auth.loggedIn, false); assert.equal(storage.getStorageSync('luma_draft:home'), '自己的问题');
+  await auth.loginWithCode('code'); // 过期后同一账号重新登录
+  assert.equal(storage.getStorageSync('luma_draft:home'), '自己的问题'); assert.equal(storage.getStorageSync('luma_draft:practice:p1'), '作答'); assert.equal(auth.loggedIn, true);
+  userId = 'user-B'; await auth.loginWithCode('code'); // 换了账号
+  assert.equal(storage.values.has('luma_draft:home'), false); assert.equal(storage.values.has('luma_draft:practice:p1'), false); assert.equal(storage.getStorageSync('luma_user'), 'user-B');
+  storage.setStorageSync('luma_draft:home', '再次输入'); tokens.setToken('token-without-user'); // 拿不到 userId：保持原有行为
+  assert.equal(storage.values.has('luma_draft:home'), false);
+  assert.deepEqual(calls, ['toast:登录已过期，请重新登录', 'relaunch:/pages/login/index']);
+  auth.$dispose();
+});
+
+test('草稿归属：不属于当前会话的草稿不写回；过期没发出去的文字只回到它所属的会话，主动退出时随草稿清掉', () => {
+  const storage = storageMock();
+  const sandbox = miniappSandbox({}, { uni: storage });
+  const { ownsDraft, stashPendingTurn, takePendingTurn, settlePendingTurn } = sandbox.load('@/utils/chat-draft');
+  const tokens = sandbox.load('@/utils/token');
+  assert.equal(ownsDraft(undefined, 'previous'), false); assert.equal(ownsDraft(null, null), false); // 新页面实例的空输入不属于上一个会话
+  assert.equal(ownsDraft('a', 'a'), true); assert.equal(ownsDraft('a', 'b'), false);
+  stashPendingTurn('已发出的问题', 'a'); settlePendingTurn(tokens.sessionVersion());
+  assert.equal(storage.values.has('luma_draft:pending-turn'), false); // 本轮正常结束：清掉
+  stashPendingTurn('还没发出去的问题', 'a');
+  const before = tokens.sessionVersion(); tokens.clearToken('expired'); settlePendingTurn(before);
+  assert.equal(takePendingTurn('b'), ''); assert.equal(storage.values.has('luma_draft:pending-turn'), true); // 别的会话不动它
+  assert.equal(takePendingTurn('a'), '还没发出去的问题'); assert.equal(storage.values.has('luma_draft:pending-turn'), false);
+  assert.equal(takePendingTurn('a'), '');
+  stashPendingTurn('新会话的问题', null); assert.equal(takePendingTurn('any'), '新会话的问题'); // 还没创建的新会话：下次进入对话页恢复
+  stashPendingTurn('退出前的问题', 'a'); tokens.clearToken();
+  assert.equal(storage.values.has('luma_draft:pending-turn'), false);
+});
+
+test('相同内容的排版只请求一次、并发合并；请求失败或排版失败不缓存，清理或换账号后重新请求，条数有界', async () => {
+  const flying: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+  let requests = 0;
+  const sandbox = miniappSandbox({ '@/utils/request': { request: () => { requests++; return new Promise((resolve, reject) => { flying.push({ resolve, reject }); }); } } }, { uni: storageMock() });
+  const cache = sandbox.load('@/utils/content-render-cache');
+  const text = '因此 $x=1$', key = cache.contentRenderKey(text, undefined);
+  assert.notEqual(key, cache.contentRenderKey('因此 $x=2$', undefined));
+  assert.notEqual(cache.contentRenderKey('讲解', [{ type: 'paragraph', text: '甲' }]), cache.contentRenderKey('讲解', [{ type: 'paragraph', text: '乙' }]));
+  const first = cache.renderContent(key, text), second = cache.renderContent(key, text);
+  assert.equal(requests, 1); // 并发合并
+  const block = { kind: 'text', nodes: [{ type: 'text', text: '因此' }] };
+  flying.shift()!.resolve({ blocks: [block] });
+  assert.deepEqual(JSON.parse(JSON.stringify([await first, await second])), [{ blocks: [block], failed: false }, { blocks: [block], failed: false }]);
+  assert.equal(cache.readContentRender(key)?.blocks.length, 1);
+  await cache.renderContent(key, text); assert.equal(requests, 1); // 命中缓存：不再请求
+  const broken = cache.contentRenderKey('公式 $\\frac{1}{$', undefined);
+  const failing = cache.renderContent(broken, '公式 $\\frac{1}{$');
+  flying.shift()!.reject(new Error('网络断开'));
+  await assert.rejects(failing, /网络断开/);
+  assert.equal(cache.readContentRender(broken), undefined); // 请求失败：不缓存
+  const retry = cache.renderContent(broken, '公式 $\\frac{1}{$');
+  assert.equal(requests, 3);
+  flying.shift()!.resolve({ blocks: [{ kind: 'text', failed: true, nodes: [] }], failed: true });
+  assert.equal((await retry).failed, true); assert.equal(cache.readContentRender(broken), undefined); // 排版失败：也不缓存
+  cache.clearContentRenderCache(); assert.equal(cache.readContentRender(key), undefined);
+  const refetched = cache.renderContent(key, text); assert.equal(requests, 4);
+  flying.shift()!.resolve({ blocks: [] }); await refetched;
+  const lateKey = cache.contentRenderKey('因此 $y=2$', undefined), late = cache.renderContent(lateKey, '因此 $y=2$');
+  sandbox.load('@/utils/token').setToken('account-A', 'user-A'); // 换账号：清缓存，清空之后才返回的旧结果不再写入
+  assert.equal(cache.readContentRender(key), undefined); assert.equal(cache.readContentRender(lateKey), undefined);
+  flying.shift()!.resolve({ blocks: [block] }); await late;
+  assert.equal(cache.readContentRender(lateKey), undefined);
+  for (let i = 0; i <= cache.RENDER_CACHE_LIMIT; i++) {
+    const formula = `公式 $x=${i}$`, pending = cache.renderContent(cache.contentRenderKey(formula, undefined), formula);
+    flying.shift()!.resolve({ blocks: [{ kind: 'formula', src: 'data:image/png;base64,AAAA', width: 40, height: 20 }] }); await pending;
+  }
+  assert.equal(cache.readContentRender(cache.contentRenderKey('公式 $x=0$', undefined)), undefined); // 最久没用的先淘汰
+  assert.equal(cache.readContentRender(cache.contentRenderKey('公式 $x=1$', undefined))?.blocks.length, 1);
+  assert.equal(requests, 4 + 1 + cache.RENDER_CACHE_LIMIT + 1);
+});

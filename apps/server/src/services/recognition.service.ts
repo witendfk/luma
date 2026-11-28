@@ -4,6 +4,7 @@ import { RecognitionRequest, type RecognitionView } from '@luma/shared';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { invalidFormat, notFound, revisionConflict } from '../lib/errors';
+import { assertRetryWithinDepth } from './job.service';
 import { assertIdle } from './subject-context';
 
 export interface RecognitionPayload extends RecognitionRequest { materialType: 'question' | 'process' | 'answer' }
@@ -74,6 +75,8 @@ export const recognitionService = {
     if (!job) throw notFound('识别任务');
     if (action === 'retry') {
       if (!['failed', 'cancelled'].includes(job.status)) throw invalidFormat('只能重新读取失败或已取消的图片');
+      // 识别重试同样沿 retryOfJobId 记链（见 start 的 retryOfJobId），到顶后不再生成新任务
+      await assertRetryWithinDepth(db, job);
       return this.start(userId, conversationId, job.payload as unknown as RecognitionRequest, job.id);
     }
     await db.$transaction(async (tx) => {

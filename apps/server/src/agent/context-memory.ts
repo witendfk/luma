@@ -30,11 +30,14 @@ export async function prepareContextMemory(input: {
   const key = { subjectRevisionId: input.policy.subjectRevisionId, scopeKey };
   const stored = await db.contextSummary.findUnique({ where: { subjectRevisionId_scopeKey: key } });
   const body = stored ? SummaryBody.safeParse(stored.body) : null;
-  // A summary covering a later question cannot be replayed into an earlier run.
-  if (stored && (!body?.success || stored.throughCreatedAt > boundary.createdAt ||
+  // A readable summary that covers a later question cannot be replayed into an earlier run.
+  if (stored && body?.success && (stored.throughCreatedAt > boundary.createdAt ||
     (stored.throughCreatedAt.getTime() === boundary.createdAt.getTime() && stored.throughMessageId >= boundary.id))) {
     throw new RunStoppedError('摘要来源已更新，请继续当前对话');
   }
+  // An unreadable checkpoint (schema tightened since it was written, or corrupted data) is rebuilt from the raw history below,
+  // keeping its CAS version and audits. Stopping every later turn would leave the topic unusable with no way back.
+  if (stored && !body?.success) console.warn('[context] 已存摘要无法解析，按原文重建', { subjectRevisionId: input.policy.subjectRevisionId });
   let previous: SummaryCheckpoint | null = stored && body?.success ? { ...stored, body: body.data } : null;
   const historyInput = { conversationId: input.conversationId, subjectId: input.policy.subjectId,
     subjectRevisionId: input.policy.subjectRevisionId, focus: input.policy.focus, allowSolution: input.policy.allowSolution,
@@ -62,6 +65,8 @@ export async function prepareContextMemory(input: {
     protectedFrom, retired, initialVersion: stored?.version,
     previous, fixedTokens: fixedContextTokens(input), inputLimit: env().CONTEXT_INPUT_TOKENS,
     outputReserve: env().MODEL_OUTPUT_TOKENS, ratio: env().CONTEXT_COMPACT_RATIO, summaryTokens: env().CONTEXT_SUMMARY_TOKENS,
+    // Verbatim facts alone may outgrow the summary budget; keep them within a larger ceiling rather than failing every later turn.
+    relaxedSummaryTokens: Math.min(env().CONTEXT_SUMMARY_TOKENS * 3, Math.floor(env().CONTEXT_INPUT_TOKENS * 0.25)),
     summarize: async (prior, rows, maxOutputTokens) => {
       input.signal.throwIfAborted();
       for (const source of await retiredSources(rows.map((r) => r.id))) if (!retired.some((r) => r.memoryId === source.memoryId)) retired.push(source);
@@ -105,6 +110,7 @@ export async function prepareContextMemory(input: {
       });
     },
   });
+  if (result.skippedCompactions) console.warn('[context] 80% 处压缩未能容纳逐字事实，暂缓到窗口上限', { subjectRevisionId: input.policy.subjectRevisionId });
   return { history: [...(result.checkpoint ? [summaryMessage(result.checkpoint)] : []), ...result.rows.map(({ role, content }) => ({ role, content }))] as ModelMessage[],
     compressedMessages: result.checkpoint?.coveredMessages ?? 0, summaryVersion: result.checkpoint?.version ?? 0 };
 }

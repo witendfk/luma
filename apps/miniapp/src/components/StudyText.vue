@@ -3,22 +3,34 @@ import { computed, onScopeDispose, ref, watch } from 'vue';
 import type { ContentBlock, TeachingReply } from '@luma/shared';
 import { UI_MOCK } from '@/config';
 import { pendingContentNodes } from '@/utils/study-content';
-import { request } from '@/utils/request';
+import { contentRenderKey, readContentRender, renderContent } from '@/utils/content-render-cache';
 import { onSessionCleared, sessionVersion } from '@/utils/token';
 const props = withDefaults(defineProps<{ text?: string; content?: TeachingReply; streaming?: boolean }>(), { text: '' });
 const blocks = ref<ContentBlock[]>([]);
 const failed = ref(false);
 let revision = 0;
+let shownKey = ''; // 当前已显示（或无需排版而跳过）的内容 key
 async function typeset(): Promise<void> {
-  const version = ++revision, session = sessionVersion(); blocks.value = []; failed.value = false;
-  if (UI_MOCK || props.streaming || (!props.content && !/\$|\\\(|\\\[/.test(props.text))) return;
+  const version = ++revision, session = sessionVersion(), key = contentRenderKey(props.text, props.content);
+  failed.value = false;
+  if (UI_MOCK || (!props.content && !/\$|\\\(|\\\[/.test(props.text))) { shownKey = key; blocks.value = []; return; }
+  // 流式期间不排版，也不记 key：结束时同样的内容仍会再触发一次。
+  if (props.streaming) { blocks.value = []; return; }
+  const cached = readContentRender(key);
+  // 命中缓存：同步赋值，不清空、不发请求，不闪“公式排版中”。
+  if (cached) { shownKey = key; blocks.value = cached.blocks; failed.value = cached.failed; return; }
+  shownKey = key; blocks.value = [];
   try {
-    const result = await request<{ blocks: ContentBlock[]; failed?: boolean }>({ method: 'POST', path: '/api/content/render', data: { text: props.text, content: props.content } });
-    if (version === revision && session === sessionVersion()) { blocks.value = result.blocks; failed.value = !!result.failed; }
+    const result = await renderContent(key, props.text, props.content);
+    if (version === revision && session === sessionVersion()) { blocks.value = result.blocks; failed.value = result.failed; }
   } catch { if (version === revision && session === sessionVersion()) failed.value = true; }
 }
-watch(() => [props.text, props.streaming, props.content] as const, () => { void typeset(); }, { immediate: true });
-onScopeDispose(onSessionCleared(() => { revision++; blocks.value = []; failed.value = false; }));
+watch(() => [props.text, props.streaming, props.content] as const, () => {
+  // refresh() 每次都换一批新的消息对象；内容没变就不重新排版。
+  if (contentRenderKey(props.text, props.content) === shownKey) return;
+  void typeset();
+}, { immediate: true });
+onScopeDispose(onSessionCleared(() => { revision++; shownKey = ''; blocks.value = []; failed.value = false; }));
 onScopeDispose(() => { revision++; });
 const nodes = computed(() => pendingContentNodes(props.text, failed.value));
 </script>

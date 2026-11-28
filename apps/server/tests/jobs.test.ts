@@ -18,6 +18,8 @@ function fixture(t: any, patch: Record<string, unknown> = {}, latestSubject = 's
   let job: any = { ...initial };
   const artifacts: any[] = [];
   let failCompletion = false;
+  let findArtifact: (args: any) => Promise<any> = async () => null;
+  let findArtifactById: () => Promise<any> = async () => null;
   const update = (state: any, { where, data }: any) => {
     const matches = state.id === where.id && state.status === where.status && state.leasedBy === where.leasedBy &&
       state.leasedUntil && state.leasedUntil > where.leasedUntil.gt;
@@ -39,7 +41,8 @@ function fixture(t: any, patch: Record<string, unknown> = {}, latestSubject = 's
       },
       subjectRevision: { findFirst: async () => ({ id: latestSubject }) },
       artifact: {
-        findFirst: async () => null,
+        findFirst: async (args: any) => findArtifact(args),
+        findUnique: async () => findArtifactById(),
         create: async ({ data }: any) => {
           const artifact = { id: 'artifact-A', ...data };
           pending.push(artifact);
@@ -51,7 +54,10 @@ function fixture(t: any, patch: Record<string, unknown> = {}, latestSubject = 's
     artifacts.push(...pending);
     return result;
   });
-  return { artifacts, get job() { return job; }, failCompletion() { failCompletion = true; } };
+  return { artifacts, get job() { return job; }, failCompletion() { failCompletion = true; },
+    findArtifact(byQuery: typeof findArtifact, byId?: typeof findArtifactById) {
+      findArtifact = byQuery; findArtifactById = byId ?? (async () => null);
+    } };
 }
 
 for (const [name, patch] of [
@@ -93,4 +99,35 @@ test('完成前租约失效时，整个成果写入回滚', async (t) => {
   await assert.rejects(publishArtifact(lease, 'lesson', {}), JobLeaseLostError);
   assert.equal(f.artifacts.length, 0);
   assert.equal(f.job.status, 'running');
+});
+
+const lesson = { title: '二次函数最值', sections: ['s1', 's2', 's3'].map((id) => ({ id, heading: id, body: '正文' })),
+  diagrams: [{ sectionId: 's1', content: { title: '示意图', steps: [{ label: '看', detail: '观察' }, { label: '想', detail: '思考' }] } }] };
+const sourceLesson = { artifactId: 'lesson-v1', artifactVersion: 1, sectionId: 's1', lesson };
+
+test('局部修订只能发布在最新讲义之上：来源已被新版本覆盖时标记 superseded 并写明原因', async (t) => {
+  const f = fixture(t, { payload: { sourceLesson } });
+  f.findArtifact(async () => ({ id: 'lesson-v2', version: 2 }));
+  assert.equal(await publishArtifact(lease, 'lesson', { lesson: { ...lesson, title: '改后' } }), null);
+  assert.equal(f.job.status, 'superseded');
+  assert.equal(f.job.error.code, 'SOURCE_LESSON_STALE');
+  assert.match(f.job.error.message, /更新的版本/);
+  assert.equal(f.artifacts.length, 0);
+});
+
+test('来源仍是最新且未被改动时，局部修订发布为下一个版本', async (t) => {
+  const f = fixture(t, { payload: { sourceLesson } });
+  f.findArtifact(async () => ({ id: 'lesson-v1', version: 1 }), async () => ({ version: 1, publishStatus: 'published', content: { lesson } }));
+  assert.equal(await publishArtifact(lease, 'lesson', { lesson: { ...lesson, title: '改后' } }), 'artifact-A');
+  assert.equal(f.job.status, 'succeeded');
+  assert.equal(f.artifacts[0].version, 2);
+});
+
+test('来源讲义的内容与任务快照不一致时不发布', async (t) => {
+  const f = fixture(t, { payload: { sourceLesson } });
+  f.findArtifact(async () => ({ id: 'lesson-v1', version: 1 }),
+    async () => ({ version: 1, publishStatus: 'published', content: { lesson: { ...lesson, title: '已被别处修改' } } }));
+  assert.equal(await publishArtifact(lease, 'lesson', { lesson }), null);
+  assert.equal(f.job.status, 'superseded');
+  assert.equal(f.artifacts.length, 0);
 });

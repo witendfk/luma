@@ -2,14 +2,30 @@
 # 首期脚手架保持单阶段构建；第三周部署时再按需拆分多阶段与体积优化。
 FROM node:20-alpine
 
-RUN corepack enable
+# Prisma 的查询引擎在 musl 上动态链接 OpenSSL，alpine 基础镜像不保证带齐库和 openssl 命令；缺了要到运行期才暴露
+RUN apk add --no-cache openssl
+
+# corepack 的垫片要写 /usr/local/bin，必须用 root；其余目录提前交给自带的 node 用户（uid 1000）：
+# /app 供 pnpm 在根工作区创建 node_modules，/home/node 是 pnpm 的 store、缓存与 corepack 下载目录所在
+RUN corepack enable \
+  && mkdir -p /app /home/node/.local/share/pnpm /home/node/.cache \
+  && chown -R node:node /app /home/node
 WORKDIR /app
 
-COPY . .
+COPY --chown=node:node . .
+
+# 固定 pnpm 的 store 位置（$PNPM_HOME/store），不随 HOME 变化落到不可写的路径
+ENV PNPM_HOME=/home/node/.local/share/pnpm
+# 安装和构建都以 node 身份进行
+USER node
 
 RUN pnpm install --frozen-lockfile \
   && pnpm --filter @luma/server prisma:generate \
   && pnpm build:server
+
+# 必须放在 install 与构建之后：提前设会让 pnpm 跳过 devDependencies，prisma generate 和 next build 都会失败。
+# worker 用 tsx 启动，同样依赖这里安装好的 devDependencies。
+ENV NODE_ENV=production
 
 EXPOSE 4000
 

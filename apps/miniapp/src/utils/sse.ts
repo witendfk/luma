@@ -131,7 +131,7 @@ export function openTurnStream(opts: TurnStreamOptions): TurnStreamHandle {
     settled = true;
     clearTimeout(idleTimer);
     task?.abort();
-    if (unauthenticated && token === getToken()) clearToken();
+    if (unauthenticated && token === getToken()) clearToken('expired');
     opts.onError(message);
   }
 

@@ -16,7 +16,15 @@ const Coverage = z.array(z.object({ messageId: z.string().min(1),
 })).max(200);
 export type SummaryCoverage = z.infer<typeof Coverage>;
 export interface RetiredSource { memoryId: string; messageId: string; quote: string; status: string }
-export class CompactionError extends Error {}
+export class CompactionError extends Error {
+  /**
+   * Running out of room is not the model's fault and retrying it does not help:
+   * while the window still has room the turn goes on, and only the hard limit has to stop.
+   */
+  constructor(message: string, readonly capacity = false) { super(message); }
+}
+/** Verbatim facts alone no longer fit. Unlike a provenance failure, asking the model again cannot fix this. */
+class SummaryCapacityError extends Error {}
 
 /** Walk newest-first pages; a complete round has a user and at least one completed assistant reply. */
 export async function protectedHistoryStart(pages: AsyncIterable<HistoryRow[]>): Promise<HistoryRow | null> {
@@ -58,7 +66,7 @@ export function summaryScope(revisionId: string, focus: TaskFrame['focus'], allo
 }
 
 /** Check provenance and preserve exact critical quotes across subsequent recompression. */
-export function mergeSummary(raw: unknown, previous: SummaryBody | null, rows: HistoryRow[], tokenLimit: number): SummaryBody {
+export function mergeSummary(raw: unknown, previous: SummaryBody | null, rows: HistoryRow[], tokenLimit: number, relaxedLimit = tokenLimit): SummaryBody {
   const parsed = SummaryBody.parse(raw);
   const allowed = new Set([...rows.map((r) => r.id), ...(previous?.notes.flatMap((n) => n.refs) ?? [])]);
   for (const note of parsed.notes) {
@@ -79,9 +87,48 @@ export function mergeSummary(raw: unknown, previous: SummaryBody | null, rows: H
     if (index >= 0) notes[index] = note;
     else if (!notes.some((old) => JSON.stringify(old) === JSON.stringify(note))) notes.push(note);
   }
-  const result = SummaryBody.parse({ notes });
-  if (estimateTokens(result) > tokenLimit) throw new Error('关键事实与摘要超出压缩预算');
-  return result;
+  return fitSummary(notes, rows, tokenLimit, relaxedLimit);
+}
+
+type SummaryNote = SummaryBody['notes'][number];
+
+/**
+ * Dropped sources stay readable, at most 6 refs per note (the schema limit).
+ * Unresolved questions keep an index entry of their own kind, because only open questions and quoted facts
+ * survive the next recompression; a plain process index only has to satisfy this pass's coverage manifest.
+ */
+function indexNotes(dropped: SummaryNote[]): SummaryNote[] {
+  const chunk = (kind: 'open_question' | 'progress', refs: string[], describe: (count: number) => string): SummaryNote[] => {
+    const unique = [...new Set(refs)];
+    return Array.from({ length: Math.ceil(unique.length / 6) }, (_, i) => ({ kind, text: describe(unique.length), refs: unique.slice(i * 6, i * 6 + 6) }));
+  };
+  return [
+    ...chunk('open_question', dropped.filter((n) => n.kind === 'open_question').flatMap((n) => n.refs),
+      (count) => `此处引用的${count}个较早的未解决问题没有装进摘要，也尚未确认解决；相关时按引用回读原消息。`),
+    ...chunk('progress', dropped.filter((n) => n.kind === 'progress').flatMap((n) => n.refs),
+      (count) => `另有${count}处较早的一般过程没有装进摘要；需要时按引用回读原消息。`),
+  ];
+}
+
+/**
+ * Verbatim facts (constraint, calculation, request) are never dropped. Over budget, ordinary process notes go first,
+ * then the oldest open questions, each leaving a readable index of its sources. When the verbatim facts alone no
+ * longer fit, they are kept within the larger ceiling instead of failing every later turn.
+ */
+function fitSummary(notes: SummaryNote[], rows: HistoryRow[], tokenLimit: number, relaxedLimit: number): SummaryBody {
+  const size = (list: SummaryNote[]) => estimateTokens({ notes: list });
+  if (size(notes) <= tokenLimit) return SummaryBody.parse({ notes });
+  const age = (note: SummaryNote) => Math.min(...note.refs.map((ref) => { const at = rows.findIndex((r) => r.id === ref); return at < 0 ? -1 : at; }));
+  const sheddable = notes.filter((n) => n.kind === 'progress' || n.kind === 'open_question')
+    .sort((a, b) => (a.kind === 'progress' ? 0 : 1) - (b.kind === 'progress' ? 0 : 1) || age(a) - age(b));
+  const kept = [...notes];
+  const indexed = () => [...kept, ...indexNotes(notes.filter((n) => !kept.includes(n)))];
+  for (const note of sheddable) {
+    kept.splice(kept.indexOf(note), 1);
+    if (size(indexed()) <= tokenLimit) return SummaryBody.parse({ notes: indexed() });
+  }
+  if (size(indexed()) <= relaxedLimit) return SummaryBody.parse({ notes: indexed() });
+  throw new SummaryCapacityError('关键事实与摘要超出压缩预算');
 }
 
 export function summaryMessage(summary: SummaryCheckpoint) {
@@ -90,17 +137,24 @@ export function summaryMessage(summary: SummaryCheckpoint) {
   })}\n原消息仍在数据库。需要精确细节时按引用回读；不能将学生尝试当作已验证结果。` };
 }
 
+/** Only appends or replaces older rows; never deletes them. */
+const EXHAUSTED = '较早的对话无法再压缩，这道题的累计内容已超出可整理范围；请新建对话继续，原对话已保留';
+
 /** Consume oldest-first bounded pages. Never discard a row until its replacement checkpoint is saved. */
 export async function compactHistory(input: {
   pages: AsyncIterable<HistoryRow[]>; previous: SummaryCheckpoint | null; fixedTokens: number;
   protectedFrom: Pick<HistoryRow, 'id' | 'createdAt'> | null; retired?: RetiredSource[];
   initialVersion?: number;
   inputLimit: number; outputReserve: number; ratio: number; summaryTokens: number;
+  /** Larger summary ceiling for when the verbatim facts alone no longer fit; beyond it compaction really cannot help. */
+  relaxedSummaryTokens?: number;
   summarize: (previous: SummaryBody | null, rows: HistoryRow[], maxTokens: number) => Promise<unknown>;
   save: (checkpoint: SummaryCheckpoint, expectedVersion: number, audit: { coverage: SummaryCoverage; retired: RetiredSource[] }) => Promise<void>;
 }) {
   let checkpoint = input.previous ? { ...input.previous, body: retireSummaryNotes(input.previous.body, input.retired ?? []) } : null;
-  let rows: HistoryRow[] = [], costs: number[] = [], tokens = 0, compressions = 0;
+  let rows: HistoryRow[] = [], costs: number[] = [], tokens = 0, compressions = 0, skipped = 0;
+  /** After one capacity failure the same pass never pays for a second summary attempt. */
+  let deferred = false;
   const maxSummary = Math.min(input.summaryTokens, Math.floor(input.inputLimit * 0.12));
   const summaryCost = () => checkpoint ? estimateTokens(summaryMessage(checkpoint)) : 0;
   const total = () => input.fixedTokens + input.outputReserve + summaryCost() + tokens;
@@ -130,11 +184,15 @@ export async function compactHistory(input: {
     const raw = await input.summarize(checkpoint?.body ?? null, selected, maxSummary);
     let body: SummaryBody, coverage: SummaryCoverage;
     try {
-      body = mergeSummary(raw, checkpoint?.body ?? null, selected, maxSummary);
+      body = mergeSummary(raw, checkpoint?.body ?? null, selected, maxSummary, input.relaxedSummaryTokens);
       if (retireSummaryNotes(body, input.retired ?? []).notes.length !== body.notes.length) throw new Error('失效来源不可恢复为有效条件');
       coverage = validateSummaryCoverage(raw, checkpoint?.body ?? null, selected, body);
     }
-    catch { throw new CompactionError('摘要未通过来源或容量校验，原文和已有摘要已保留，可重试'); }
+    catch (error) {
+      throw new CompactionError(error instanceof SummaryCapacityError
+        ? '逐字事实与摘要超出可整理范围，原文和已有摘要均已保留'
+        : '摘要未通过来源或容量校验，原文和已有摘要已保留，可重试', error instanceof SummaryCapacityError);
+    }
     const last = selected.at(-1)!;
     const expectedVersion = checkpoint?.version ?? input.initialVersion ?? 0;
     const next = { body, version: expectedVersion + 1, throughMessageId: last.id,
@@ -148,13 +206,21 @@ export async function compactHistory(input: {
       // A very large old message cannot be silently clipped to fit a summary request.
       if (input.fixedTokens + input.outputReserve + summaryCost() + cost >= input.inputLimit) throw new CompactionError('单条旧消息超过可压缩窗口，原文已保留');
       if (rows.length && total() + cost >= input.inputLimit * input.ratio) {
-        await compact();
-        if (total() + cost > input.inputLimit) throw new CompactionError('最近三轮或当前必要内容超出窗口，原文已保留，请拆分材料');
+        if (!deferred) {
+          try { await compact(); }
+          catch (error) {
+            // 80% only asks for compaction. Verbatim facts that do not fit while the window still has room must not end
+            // the turn; the hard limit below is where compaction has to succeed.
+            if (!(error instanceof CompactionError) || !error.capacity || total() + cost > input.inputLimit) throw error;
+            deferred = true; skipped++;
+          }
+        }
+        if (total() + cost > input.inputLimit) throw new CompactionError(deferred ? EXHAUSTED : '最近三轮或当前必要内容超出窗口，原文已保留，请拆分材料');
       }
       rows.push(row); costs.push(cost); tokens += cost;
     }
   }
-  if (rows.length && total() >= input.inputLimit * input.ratio) await compact();
-  if (total() > input.inputLimit) throw new CompactionError('摘要与关键事实无法放入当前窗口，原文与已保存摘要均已保留');
-  return { checkpoint, rows, compressions };
+  if (!deferred && rows.length && total() >= input.inputLimit * input.ratio) await compact();
+  if (total() > input.inputLimit) throw new CompactionError(deferred ? EXHAUSTED : '最近三轮或当前必要内容超出窗口，原文已保留，请拆分材料');
+  return { checkpoint, rows, compressions, skippedCompactions: skipped };
 }

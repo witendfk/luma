@@ -10,6 +10,26 @@ import { invalidFormat, notFound, conversationBusy, revisionConflict } from '../
 import { presentDiagram } from '../lib/teaching-graphic';
 import { taskFrameFrom } from '../agent/types';
 
+/** 重试链深度上限：每重试一次就是一次模型调用，到顶后只能重新生成 */
+export const MAX_RETRY_DEPTH = 5;
+
+/**
+ * 沿 retryOfJobId 往回数重试层数（原任务为 0），已达上限时拒绝再重试。
+ * 循环有界，最多查 MAX_RETRY_DEPTH 层。
+ * 材料任务和图片识别的重试共用。
+ */
+export async function assertRetryWithinDepth(tx: Prisma.TransactionClient, job: { retryOfJobId: string | null }): Promise<void> {
+  let current = job;
+  for (let depth = 1; depth <= MAX_RETRY_DEPTH; depth += 1) {
+    if (!current.retryOfJobId) return;
+    const parent = await tx.generationJob.findUnique({ where: { id: current.retryOfJobId }, select: { retryOfJobId: true } });
+    // 链条指向的任务已不存在：按到头处理
+    if (!parent) return;
+    current = parent;
+  }
+  throw invalidFormat('该任务已重试多次，请重新生成');
+}
+
 /**
  * 生成任务状态（FR-11 / 设计文档 §8.3）。
  * 只读查询不触发模型；重试创建关联的新任务并把未完成的材料重新挂到新任务。
@@ -56,6 +76,7 @@ export const jobService = {
     if (job.status !== 'failed') throw invalidFormat('仅失败的任务可以重试');
     const failure = job.error as { retryable?: boolean; code?: string } | null;
     if (!failure?.retryable && !(job.type === 'summary_card' && failure?.code === 'MODEL_UNAVAILABLE')) throw invalidFormat('该任务需要修正配置或输入后再生成');
+    await assertRetryWithinDepth(db, job);
 
     const newJob = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id = ${job.conversationId} FOR UPDATE`;

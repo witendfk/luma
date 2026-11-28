@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { onScopeDispose, ref } from 'vue';
 import * as api from '@/api/conversations';
 import type { StreamEvent, TurnRequest, LearningSubjectView, ProgressView, TeachingReply, MaterialTaskView } from '@luma/shared';
-import { retryJob } from '@/api/jobs';
+import { retryJob, requestSummaryCard } from '@/api/jobs';
 import { openTurnStream, type TurnStreamHandle } from '@/utils/sse';
 import { onSessionCleared, sessionVersion } from '@/utils/token';
 import { useHistoryStore } from '@/stores/history';
@@ -12,6 +12,10 @@ export const useConversationStore = defineStore('conversation', () => {
   const title = ref('');
   const archivedAt = ref<string | null>(null);
   const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reply?: TeachingReply; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent }>>([]);
+  // 服务端每页只返回最新 30 条：olderCursor 是上一页的游标，olderCount 是列表前方已前插的更早消息条数。
+  const olderCursor = ref<string | null>(null);
+  const olderCount = ref(0);
+  const loadingOlder = ref(false);
   const subject = ref<api.SubjectView | null>(null);
   const recognition = ref<import('@luma/shared').RecognitionView | null>(null);
   const subjects = ref<LearningSubjectView[]>([]);
@@ -19,6 +23,8 @@ export const useConversationStore = defineStore('conversation', () => {
   const progress = ref<ProgressView | null>(null);
   const learningRoute = ref<import('@luma/shared').LearningRouteView | null>(null);
   const completedLearning = ref<import('@luma/shared').LearningCompletedEvent | null>(null);
+  const requestingSummaryId = ref<string | null>(null);
+  const summaryErrors = ref<Record<string, string>>({});
   const updatingRoute = ref(false);
   const learnAll = ref(false);
   const switchingSubject = ref(false);
@@ -45,6 +51,7 @@ export const useConversationStore = defineStore('conversation', () => {
   let subjectVersion = 0;
   let polling: ReturnType<typeof setTimeout> | undefined;
   let materialPolling: ReturnType<typeof setTimeout> | undefined;
+  let olderSubjectId: string | undefined, olderTicket = 0;
 
   function applySummary(item: api.ConversationSummary): void {
     if (item.id !== currentId.value) return;
@@ -74,9 +81,11 @@ export const useConversationStore = defineStore('conversation', () => {
     title.value = '';
     archivedAt.value = null;
     messages.value = [];
+    olderCursor.value = null; olderCount.value = 0; loadingOlder.value = false; olderSubjectId = undefined;
     subject.value = null;
     recognition.value = null;
     learningRoute.value = null; completedLearning.value = null; updatingRoute.value = false;
+    requestingSummaryId.value = null; summaryErrors.value = {};
     subjects.value = []; activeSubjectId.value = null; progress.value = null; learnAll.value = false; switchingSubject.value = false;
     artifacts.value = [];
     lessonJob.value = null;
@@ -97,7 +106,8 @@ export const useConversationStore = defineStore('conversation', () => {
     const version = openVersion, session = sessionVersion(), revision = messageVersion, subjectSnapshot = subjectVersion;
     const detail = await api.getConversation(id);
     if (version !== openVersion || session !== sessionVersion() || id !== currentId.value || subjectSnapshot !== subjectVersion || revision !== messageVersion) return;
-    const history = includeMessages ? await api.listMessages(id, undefined, detail.conversation.activeSubjectId ?? undefined) : null;
+    const subjectId = detail.conversation.activeSubjectId ?? undefined;
+    const history = includeMessages ? await api.listMessages(id, undefined, subjectId) : null;
     if (version !== openVersion || session !== sessionVersion() || id !== currentId.value || subjectSnapshot !== subjectVersion || revision !== messageVersion) return;
     title.value = detail.conversation.title;
     archivedAt.value = detail.conversation.archivedAt;
@@ -127,8 +137,16 @@ export const useConversationStore = defineStore('conversation', () => {
       else error.value = '';
     }
     needsReconnect.value = false;
+    if (history && revision === messageVersion) {
+      messages.value = mapMessages(history.items);
+      olderCursor.value = history.nextCursor; olderSubjectId = subjectId; olderCount.value = 0;
+    }
+  }
+
+  /** 服务端消息 → 列表项；本地已收到的半截回复比服务端更长时保留本地文本。refresh 与加载更早消息共用。 */
+  function mapMessages(items: api.MessageView[]) {
     const local = messages.value;
-    if (history && revision === messageVersion) messages.value = history.items.map((message) => ({
+    return items.map((message) => ({
       id: message.id, runId: message.runId, role: message.role, incomplete: message.status === 'incomplete',
       reply: (message.content as { reply?: TeachingReply }).reply,
       completion: (message.content as { learningCompletion?: import('@luma/shared').LearningCompletedEvent }).learningCompletion,
@@ -138,6 +156,26 @@ export const useConversationStore = defineStore('conversation', () => {
       const partial = !generating.value && message.incomplete && local.find((m) => m.incomplete && m.runId === message.runId && m.role === message.role);
       return partial && partial.text.length > message.text.length && partial.text.startsWith(message.text) ? { ...message, text: partial.text } : message;
     });
+  }
+
+  /** 回到顶部时按游标拉上一页并前插。只校验会话版本：新一轮发送不作废它，但 reset、切换会话或账号后结果必须丢弃。 */
+  async function loadOlderMessages(): Promise<void> {
+    const id = currentId.value, cursor = olderCursor.value;
+    if (!id || !cursor || loadingOlder.value) return;
+    const version = openVersion, session = sessionVersion(), subjectId = olderSubjectId, firstId = messages.value[0]?.id, ticket = ++olderTicket;
+    loadingOlder.value = true;
+    try {
+      const history = await api.listMessages(id, cursor, subjectId);
+      if (version !== openVersion || session !== sessionVersion() || id !== currentId.value) return;
+      // 拉取期间 refresh 换过列表：这一页可能与新列表接不上，丢弃，回到顶部会按新游标重拉。
+      if (messages.value[0]?.id !== firstId) return;
+      messages.value = [...mapMessages(history.items), ...messages.value];
+      olderCursor.value = history.nextCursor; olderCount.value += history.items.length;
+    } catch {
+      // 失败时保留游标，回到顶部可再试。
+    } finally {
+      if (ticket === olderTicket) loadingOlder.value = false;
+    }
   }
 
   // A completion image runs independently of the teaching run and must not lock the composer.
@@ -156,6 +194,25 @@ export const useConversationStore = defineStore('conversation', () => {
     reset();
     currentId.value = id;
     await refresh();
+  }
+
+  async function generateSummary(completion: import('@luma/shared').LearningCompletedEvent): Promise<void> {
+    const id = currentId.value;
+    if (!id || requestingSummaryId.value || completion.subjectRevisionId !== subject.value?.id) return;
+    const version = openVersion, session = sessionVersion();
+    requestingSummaryId.value = completion.id; summaryErrors.value[completion.id] = '';
+    try {
+      const request = await requestSummaryCard(id, completion.id);
+      if (version !== openVersion || session !== sessionVersion() || id !== currentId.value) return;
+      await refresh(false);
+      if (!materialTasks.value.some((task) => task.jobId === request.jobId)) {
+        summaryErrors.value[completion.id] = '手记任务已登记，正在同步状态…';
+      }
+    } catch (err) {
+      if (version === openVersion && session === sessionVersion()) summaryErrors.value[completion.id] = err instanceof Error ? err.message : '未能开始生成，请重试';
+    } finally {
+      if (version === openVersion && session === sessionVersion()) requestingSummaryId.value = null;
+    }
   }
 
   function appendLocalMessage(msg: { role: 'user' | 'assistant'; text: string; runId?: string }): void {
@@ -353,7 +410,7 @@ export const useConversationStore = defineStore('conversation', () => {
       learningRoute.value = detail.learningRoute ?? null; completedLearning.value = null;
       activeSubjectId.value = detail.conversation.activeSubjectId ?? null; progress.value = detail.progress;
       learnAll.value = detail.conversation.learnAll ?? false; stage.value = detail.progress?.stage ?? 'clarifying';
-      artifacts.value = detail.artifacts; messages.value = []; error.value = ''; currentRunId.value = null; retryRunId.value = null; lastTurn = null;
+      artifacts.value = detail.artifacts; messages.value = []; olderCursor.value = null; olderCount.value = 0; error.value = ''; currentRunId.value = null; retryRunId.value = null; lastTurn = null;
       await refresh();
     } finally {
       if (session === sessionVersion() && currentId.value === id && openVersion === version) switchingSubject.value = false;
@@ -423,6 +480,6 @@ export const useConversationStore = defineStore('conversation', () => {
     } finally { if (version === openVersion && session === sessionVersion()) updatingRoute.value = false; }
   }
 
-  return { completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
-    stopping, reset, open, refresh, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
+  return { generateSummary, requestingSummaryId, summaryErrors, completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
+    stopping, reset, open, refresh, loadOlderMessages, olderCursor, olderCount, loadingOlder, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
 });

@@ -4,10 +4,12 @@ services:
     container_name: luma-postgres
     environment:
       POSTGRES_USER: luma
-      POSTGRES_PASSWORD: luma_dev_password
+      # 默认值与旧配置一致，已有数据卷可继续使用；需要时用环境变量覆盖
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-luma_dev_password}
       POSTGRES_DB: luma
+    # 只绑定本机回环地址，不对外网暴露数据库端口
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - luma_pgdata:/var/lib/postgresql/data
     healthcheck:

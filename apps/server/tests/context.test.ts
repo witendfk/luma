@@ -5,6 +5,10 @@ import { historyPages, historyMatches } from '../src/agent/history';
 import { partialRespondText } from '../src/agent/respond-stream';
 import { assistantToolCallsMessage, toolResultsMessage } from '../src/agent/protocol';
 import { recordFailure, initialCounters, clearFailure, countersFrom, recordUsage } from '../src/agent/limits';
+import { prepareContextMemory } from '../src/agent/context-memory';
+import { db } from '../src/lib/db';
+import { replaceMethod } from './helpers/mock';
+import type { TurnPolicy } from '../src/agent/policy';
 
 test('最终预算检查不会静默删除历史，保留当前条件与工具调用结果配对', () => {
   const calls = assistantToolCallsMessage([{ toolCallId: 't', toolName: 'readLearningContext', input: { ref: 'subject' } }]);
@@ -82,4 +86,21 @@ test('失败计数跨恢复保存，同类失败二次停止，成功后重置�
   assert.equal(recordFailure(restored, 'same-error'), true); clearFailure(restored);
   assert.equal(recordFailure(restored, 'same-error'), false);
   recordUsage(restored); assert.equal(restored.unknownUsageCalls, 1);
+});
+
+test('已存摘要无法解析时按原文重建，而不是之后每一轮都停止', async (t) => {
+  const policy: TurnPolicy = { subjectId: 's', subjectRevisionId: 'r', stage: 'guiding', subjectConfirmed: true,
+    allowedTools: [], allowSolution: false, answerPermission: false, focus: {} };
+  const rows = [0, 1, 2, 3].map((i) => ({ id: `m${i}`, createdAt: new Date(i * 1000), role: i % 2 ? 'assistant' : 'user',
+    content: { blocks: [{ type: 'text', text: `消息${i}` }] } }));
+  const queries: any[] = [];
+  replaceMethod(t, db.message, 'findFirstOrThrow', async () => ({ id: 'new', createdAt: new Date(99_000) }));
+  replaceMethod(t, db.contextSummary, 'findUnique', async () => ({ subjectRevisionId: 'r', scopeKey: 'k', version: 3, coveredMessages: 4,
+    throughMessageId: 'm3', throughCreatedAt: new Date(3_000), body: { notes: '写入后 schema 收紧了' } }));
+  replaceMethod(t, db.message, 'findMany', async (q: any) => { queries.push(q); return q.orderBy[0].createdAt === 'desc' ? [...rows].reverse() : rows; });
+  const result = await prepareContextMemory({ runId: 'run', owner: 'owner', userId: 'u', conversationId: 'c', userMessageId: 'new', policy,
+    system: '规则', facts: { role: 'user', content: '学习数据' }, current: [], tools: {}, counters: initialCounters(), signal: new AbortController().signal });
+  assert.deepEqual(result.history.map((m) => m.content), ['消息0', '消息1', '消息2', '消息3'], '从范围起点读原文，不沿用已失效的游标');
+  assert.ok(queries.length >= 2 && queries.every((q) => q.where.AND.length === 1), '重建时不再带 after 游标条件');
+  assert.equal(result.summaryVersion, 0);
 });

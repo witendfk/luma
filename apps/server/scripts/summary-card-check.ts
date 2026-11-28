@@ -4,11 +4,11 @@ import { loadWorkerEnv } from '../src/worker/load-env';
 loadWorkerEnv();
 Object.assign(process.env, { NODE_ENV: 'test', LUMA_DEV_FAKE_LOGIN: 'false' });
 
-/** Exercise real learning validation and summary queue in a rolled-back transaction. No model calls or worker-visible jobs. */
+/** Exercise real learning validation and optional hand-note requests in a rolled-back transaction. No model calls. */
 async function main() {
   const { db } = await import('../src/lib/db');
   const { saveLearningUpdate } = await import('../src/services/learning-route');
-  const { queueCompletionSummary } = await import('../src/services/summary-card');
+  const { recordLearningCompletion, queueRequestedSummary } = await import('../src/services/summary-card');
   const { MATH_PROFILE } = await import('../src/agent/content-profile');
   const rollback = new Error('ROLLBACK_CHECK');
   try {
@@ -16,6 +16,7 @@ async function main() {
       const user = await tx.user.create({ data: { openid: `dev:summary-check-${randomUUID()}` } });
       const convo = await tx.conversation.create({ data: { userId: user.id } });
       const subject = await tx.learningSubject.create({ data: { conversationId: convo.id, order: 0 } });
+      await tx.conversation.update({ where: { id: convo.id }, data: { activeSubjectId: subject.id } });
       const revision = await tx.subjectRevision.create({ data: { subjectId: subject.id, conversationId: convo.id,
         version: 1, type: 'knowledge', content: { text: '理解斜率的变化率含义' }, confirmedAt: new Date() } });
       const policy = { subjectId: subject.id, subjectRevisionId: revision.id, subjectConfirmed: true, stage: 'guiding', allowedTools: [], answerPermission: false, allowSolution: false, focus: {} };
@@ -42,26 +43,34 @@ async function main() {
         initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation' } } }))!;
       const checkId = route.nodes[0]!.check!.id;
       const self = await turn('懂了', '可以说说你的理由吗？');
-      assert.equal(await queueCompletionSummary(tx, { ...self.queueInput, checkId }), null, 'self-report cannot start an image');
+      assert.equal(await recordLearningCompletion(tx, { ...self.queueInput, checkId }), null, 'self-report cannot complete a knowledge node');
       const answer = await turn('6/2=3，横向每增加1，纵向增加3。', '你已正确解释变化率。');
       const update = { action: 'update' as const, routeId: route.id, expectedVersion: route.version, check: { action: 'evaluate' as const, checkId,
         evaluation: 'pass' as const, criteriaResults: [{ criterionId: 'ratio', evidenceType: 'reasoning' as const, met: true,
           quote: '横向每增加1，纵向增加3', feedback: '正确解释变化率' }] } };
       const validated = (await saveLearningUpdate(tx, { ...answer.input, update }))!;
       assert.equal(validated.nodes[0]!.status, 'checked');
-      assert.equal(await queueCompletionSummary(tx, { ...answer.queueInput, checkId, userId: 'foreign' }), null);
-      const completion = await queueCompletionSummary(tx, { ...answer.queueInput, checkId });
-      assert.ok(completion); assert.equal(completion.routeCompleted, true);
-      const job = await tx.generationJob.findUniqueOrThrow({ where: { id: completion.jobId } });
+      assert.equal(await recordLearningCompletion(tx, { ...answer.queueInput, checkId, userId: 'foreign' }), null);
+      const completion = await recordLearningCompletion(tx, { ...answer.queueInput, checkId });
+      assert.ok(completion); assert.equal(completion.routeCompleted, true); assert.equal(completion.jobId, undefined);
+      await tx.message.update({ where: { id: answer.input.messageId }, data: { content: {
+        blocks: [{ type: 'text', text: '你已正确解释变化率。' }], learningCompletion: completion,
+      } } });
+      assert.equal(await tx.generationJob.count({ where: { conversationId: convo.id } }), 0, '通过验证不自动创建手记任务');
+      const requested = await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id });
+      assert.equal(requested.status, 'queued');
+      const job = await tx.generationJob.findUniqueOrThrow({ where: { id: requested.jobId } });
       assert.equal((job.payload as any).trigger, 'verified_understanding');
       assert.equal((job.payload as any).evidence.answerSnapshot, '6/2=3，横向每增加1，纵向增加3。');
       assert.equal((job.payload as any).confirmationMessageId, undefined);
-      assert.equal(await queueCompletionSummary(tx, { ...answer.queueInput, checkId }), null, 'duplicate completion must not celebrate or queue twice');
+      const requestedAgain = await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id });
+      assert.equal(requestedAgain.jobId, requested.jobId, '重复点击复用原手记任务');
+      assert.equal(await recordLearningCompletion(tx, { ...answer.queueInput, checkId }), null, '重复完成事件不重复庆祝');
       assert.equal(await tx.generationJob.count({ where: { conversationId: convo.id } }), 1);
       await tx.subjectRevision.create({ data: { subjectId: subject.id, conversationId: convo.id, version: 2, type: 'knowledge', content: { text: '新范围' }, confirmedAt: new Date() } });
-      assert.equal(await queueCompletionSummary(tx, { ...answer.queueInput, revisionId: 'other-revision', checkId }), null);
-      assert.equal(await queueCompletionSummary(tx, { ...answer.queueInput, checkId }), null, 'old revision cannot trigger completion');
-      console.log('PASS actual criteria validation → completion → immutable image job; self-report/foreign/revision rejected; duplicate deduped');
+      assert.equal(await recordLearningCompletion(tx, { ...answer.queueInput, revisionId: 'other-revision', checkId }), null);
+      assert.equal(await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id }).catch(() => null), null, 'old revision cannot trigger request');
+      console.log('PASS actual criteria validation → completion event → explicit hand-note request; self-report/foreign/revision rejected; duplicate request deduped');
       throw rollback;
     }, { timeout: 20000 });
   } catch (error) { if (error !== rollback) throw error; }

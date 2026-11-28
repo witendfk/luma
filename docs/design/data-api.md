@@ -112,7 +112,7 @@
 
 未发布时不投影任务payload中的题干/目标或草稿正文；生成卡仅展示动画和生成提示。已发布才从正式成果提取标题/章节摘要，题组不投影题干或答案。历史版本明确标记；成果缺失不能冒充成功。`step`兼容字段不作为学生端卡片内部阶段展示。
 
-`TaskFrame.goals`的lesson仅由学生请求产生：规划字段为`source=student_request`、`requestKind=explicit|accept_offer`、`studentQuote`；同意建议另有`offerMessageId`。服务端核对当前学生逐字来源，同意建议必须关联同对象版本/同焦点最近完成回复的`Message.content.lessonOffer={target,question}`。`respond.lessonOffer.question`须原样出现在正文，且`disposition=wait_user`，只保存建议，不创建任务。服务端在目标写入`consent={kind,quote?,offerMessageId?}`；UI显式生成操作记录`kind=action`。缺失来源、旧自主目标、核对按钮不视为授权。没有授权不向模型开放createLesson，执行器也拒绝绕过。重试保留已核验授权，不重复索要同意；旧建议失效后不能用历史“好”复活。上下文提供同版本当前权限下最多8份已发布讲义标题/章节，复用仍验证归属、版本、解析权限及焦点；局部改写不复用旧版冒充新成果。
+`TaskFrame.goals`的lesson仅由学生请求产生：规划字段为`source=student_request`、`requestKind=explicit|accept_offer`、`studentQuote`；同意建议另有`offerMessageId`。服务端核对当前学生逐字来源（引文须出自学生自己输入的话，至少4个字或就是整条消息；核对按钮续学只认学生随题目输入的原话，识别出的题干不算），同意建议必须关联同对象版本/同焦点最近完成回复的`Message.content.lessonOffer={target,question}`。`respond.lessonOffer.question`须原样出现在正文，且`disposition=wait_user`，只保存建议，不创建任务。服务端在目标写入`consent={kind,quote?,offerMessageId?}`；UI显式生成操作记录`kind=action`。缺失来源、旧自主目标、核对按钮不视为授权。没有授权不向模型开放createLesson，执行器也拒绝绕过。重试保留已核验授权，不重复索要同意；旧建议失效后不能用历史“好”复活。上下文提供同版本当前权限下最多8份已发布讲义标题/章节，复用仍验证归属、版本、解析权限及焦点；局部改写不复用旧版冒充新成果。
 
 ### 2.2 教学回复展示契约
 
@@ -159,7 +159,7 @@
 
 新的运行不预先按token裁掉历史；驱动器按覆盖游标加载后续原文，必要时将旧摘要与新增旧轮次交GPT合并，保存成功再继续。失败保留原文与已提交检查点；摘要不通过校验不得推进覆盖游标。旧权限、其他焦点和旧题干版本的摘要均不装配。
 
-`teachingMode` 由 policy 按当前对象和确认过程产生，不存成学生长期属性。实际作答通过事件及自动手记去重契约归 B04-S，不以自述理解替代验证。状态内部更新使用会话锁/活动运行检查，不新增客户端任意写入接口。
+`teachingMode` 由 policy 按当前对象和确认过程产生，不存成学生长期属性。实际作答通过事件与学生显式请求手记分为两个幂等阶段，不以自述理解替代验证。状态内部更新使用会话锁/活动运行检查，不新增客户端任意写入接口。
 
 ### 5.2 按需读取与修订
 
@@ -192,9 +192,9 @@
 
 具体消息读模式：query/messageIds/aroundMessageId互斥，query可配beforeMessageId分页；offset用于单条messageIds续读。tool_result以executionId独立读取，不与消息搜索/游标混用，其offset是JSON快照字符偏移。每次原文正文预算6000 tokens，返回truncated/nextRead/pendingMessageIds；搜索最多扫描1000条已授权消息、返回最多10条短索引并给nextCursor。NFKC及数学符号规范化后作字面匹配，不支持任意SQL/正则。SQL先过滤账号/对象版本/焦点（含材料版本）/解析权限。
 
-摘要保护边界由倒序历史分页计算，最近3个完整用户轮次及未回复尾部不进入覆盖游标。旧检查点已侵入保护区时按原文重建，沿用原DB版本CAS，不删除历史审计。resolved/superseded条目按原消息+逐字片段过滤相应摘要引用，同消息其他要求保留；该过滤每次装配都执行。无法用来源证明失效的语义冲突仍回读/澄清，不凭摘要自动改题。
+摘要保护边界由倒序历史分页计算，最近3个完整用户轮次及未回复尾部不进入覆盖游标。旧检查点已侵入保护区时按原文重建，沿用原DB版本CAS，不删除历史审计；已存摘要体无法解析时同样按原文重建。resolved/superseded条目按原消息+逐字片段过滤相应摘要引用，同消息其他要求保留；该过滤每次装配都执行。无法用来源证明失效的语义冲突仍回读/澄清，不凭摘要自动改题。
 
-状态变更需targetId/expectedVersion/kind/scope及当前学生原话匹配；错误尝试和模型推断为candidate，学生要求为active，条件更正为conflicted并回题干核对。superseded/resolved保留原记录、替代关系及解决证据。容量不足明确失败，不slice淘汰；相同来源和文本写入使用稳定ID去重。拒绝原因记入TaskFrame.memoryWrite.rejected。
+状态变更需targetId/expectedVersion/kind/scope及当前学生原话匹配；错误尝试和模型推断为candidate，学生要求为active，条件更正为conflicted并回题干核对。superseded/resolved保留原记录、替代关系及解决证据。证据包装入上下文超过预算时按状态与先后淘汰并注明数量（见 agent §4.6），库内记录不删；相同来源和文本写入使用稳定ID去重。拒绝原因记入TaskFrame.memoryWrite.rejected。
 
 主Agent与材料使用同一EvidencePack装配函数，schemaVersion=1，含对象版本/焦点/解析权限及相关条目ID、版本、来源。planTurn.memories在已有规划调用内提取并在工具前保存，材料payload固定该快照；讲义及练习生成/复核都收到依据。Artifact承担材料目录，不将章节标题作为学生记忆。
 
@@ -203,6 +203,8 @@
 ## 6 上传识别
 
 开发环境使用服务端`.luma/uploads`私有目录，原图与方向校正后的视觉PNG分开保存，不挂静态目录；仅服务端凭附件ID与本人归属读取。生产环境拒绝启用该适配器，COS另行实现/配置。`POST /uploads`签发pending票据；`POST /uploads/:id/file`接收鉴权multipart；`POST /uploads/:id/complete`验证并幂等置ready；`GET /attachments/:id`鉴权返回原图且private/no-store。请求体按实际流限制大小，校验真实格式/解码/像素、拒绝动画。
+
+接口层统一保护由`withRoute`提供：按`content-length`限制请求体（默认1MB，上传文件接口放宽到单张上限加表单余量，超出返回413），请求体不是合法JSON时返回400；错误日志带requestId与路由，不记请求体和凭据。会触发模型调用的入口按账号做进程内限流——发消息30次/分，材料重试与识别重试各10次/分，上传凭证与上传文件各30次/分，公式排版60次/分，建会话30次/分；登录按客户端IP 10次/分。超出返回`RATE_LIMITED`（429、可重试）；单实例计数，重启清零，多实例各算各的。任务重试链沿`retryOfJobId`最多5层，到顶后只能重新生成。微信登录请求8秒超时，上游不可用返回502且不使用`UNAUTHENTICATED`，微信错误详情只写服务端日志；登录成功时清理该账号已撤销、已过期的会话凭据。
 
 `POST /conversations/:id/recognitions`创建识别GenerationJob，GET读取状态，`PUT /conversations/:id/recognitions/:jobId`显式取消/重试。相同附件/输入/版本去重，worker使用同一GPT视觉与预算机制；不自动付费重试。独立题分别建立待确认对象，小问留在同一对象；解题过程保存待确认转写，只有确认步骤进入教学上下文。来源修订或取消后拒绝迟到发布。正式练习作答转写复用此任务，额外携带attemptId/exerciseId/subjectRevisionId，类型为answer；只生成待核对steps/uncertainties，不创建学习对象或全局ProcessTranscript，不直接覆盖PracticeAnswer。
 
@@ -216,10 +218,10 @@
 
 ## 7 知识点手记（B04-S）
 
-- `summary_card`是独立成果/任务。知识点实际作答的pass评价通过已有条件/来源/帮助程度校验后，`queueCompletionSummary`在同一会话事务中排队，持久化助理消息的`learningCompletion`。不再接受新`generate_summary_card`手动请求；既有历史任务保留读取与重试。
+- `summary_card`是独立成果/任务。知识点实际作答的pass评价通过已有条件/来源/帮助程度校验后，只在助理消息中持久化`learningCompletion`并发完成事件，不创建任务。学生点击“生成知识手记”后调用`POST /conversations/:id/summary-cards {completionId}`；服务端核验账号、完成消息、Evaluation/Check/Node/Route、当前确认题目版本及焦点后，在会话锁内快照来源和作答证据并创建任务。未点击无任务、无构图调用。旧的自动任务继续读取/重试。
 - 来源固定当前对象版本的安全教学消息，保存已验证知识点目标、check/evaluation ID、本人答案原文及条件结果。模型不得提供任意地址、来源或凭据；总结只覆盖该知识点，不把下一节点待答题写成已学结论。
-- 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，首次通过仅一张自动图卡；再次巩固通过不重复创建。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
-- `learning.completed`事件包含稳定id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted及jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
+- 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，每个通过节点仅允许一次显式生成请求；重复点击返回原任务，再次巩固不自动创建。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
+- `learning.completed`事件包含稳定id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted，不包含jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。显式点击后图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
 - 最小任务仅一次教学GPT构图调用（复用对话适配层的submitKnowledgeNote原生工具）→本地结构/边界/排版检查及绘图→私有PNG发布。不调用独立图片模型、不追加模型复核或自动修正；失败显式重试，不重跑新自动任务的学习评价。检查点包含engine=knowledge-note-minimal-v1、note、imageKey；排版失败清除无效构图以供下次显式重试重新生成，存储失败可复用合法构图。发布标记validation=local、reviewed=false，不冒充模型复核通过；旧reviewed=true成果仍可读取。读取成果不返回内部构图和存储键。
 - 成果读取及`GET /artifacts/:id/images/0`校验本人/已发布及有效图片状态（本地校验的新引擎或已复核旧成果），图片private/no-store。独立页支持放大、保存稳定学习对象及返回来源；收藏不是额外生图。图像暂存沿用开发私有目录，部署存储另见B07。
 - 传输支持OpenAI Images、兼容Chat图像响应和Gemini原生协议，配置`LUMA_IMAGE_API_STYLE`；一次请求失败不自动换协议重发。请求预算及未知图片用量沿用现有预留，不虚报免费。
@@ -228,7 +230,7 @@
 
 FR-13的最小存储为LearningRoute、LearningRouteNode、LearningCheck、LearningCheckEvaluation和LearningRouteEvent，独立于TeachingMemory/TaskFrame与页面LearningProgress。通过SubjectRevision关联会话及账号，不重复存储可矛盾的归属字段。respond.learning候选与完整教学回复在withActiveRun会话锁事务内一并校验提交；无效更新回滚，沿用有限协议修正，不增加独立评价模型调用。
 
-planTurn新增必填`learningIntent: start | continue | none`，随TaskFrame、planTurn结果及运行恢复保存；旧运行缺失该字段不补造教学意图。start在已确认数学且非完整解析/章节/练习追问时要求最终respond.learning.create，遗漏走共享有限修正；continue/none不强迫每轮写进度。实际学习路线及短验证仍以本节的独立存储为准，不能用该枚举充当已保存路线。
+planTurn新增必填`learningIntent: start | continue | none`，随TaskFrame、planTurn结果及运行恢复保存；旧运行缺失该字段不补造教学意图。start在已确认数学且非完整解析/章节/练习追问时要求最终respond.learning.create，遗漏走共享有限修正；continue/none不强迫每轮写进度。实际学习路线及短验证仍以本节的独立存储为准，不能用该枚举充当已保存路线。解析请求为`solutionRequest={quote}`：逐字引用学生本轮原话，服务端核对后才记录`TaskFrame.solutionRequested`；规划里的布尔字段不再读取。
 
 ### 8.1 学习路线
 

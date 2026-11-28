@@ -59,7 +59,7 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'createSummaryCard',
-    description: '历史总结任务兼容名称，当前不开放主动调用。实际作答验证通过后由服务端自动排队总结图卡。',
+    description: '历史总结任务兼容名称，当前不开放给主Agent调用。完成验证反馈中的学生显式手记请求由服务端创建任务。',
     kind: 'job',
     inputSchema: z.object({}).strict(),
   },
@@ -80,7 +80,7 @@ export function findToolDefinition(name: string): ToolDefinition | undefined {
 
 /** 原生工具集：只传名称、说明与参数 schema，无 execute（§4.10） */
 export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSet {
-  if (planning) return { planTurn: tool({ description: '判断本轮教学目标。lesson仅限学生直接要求图文（requestKind=explicit）或明确同意当前lessonOffer（accept_offer及offerMessageId），填逐字studentQuote。普通答题、没懂、继续或题目核对不是同意。你判断应图解时goals=[]，随后respond.lessonOffer在正文建议并等待，学生拒绝继续引导。已有适用材料可复用，不重复生成。明确要练习才记录practice。memories仅摘取学生本轮明确原话；solutionRequested仅在主动索要完整答案时为true。', inputSchema: turnPlanSchema }) };
+  if (planning) return { planTurn: tool({ description: '判断本轮教学目标。lesson仅限学生直接要求图文（requestKind=explicit）或明确同意当前lessonOffer（accept_offer及offerMessageId），填逐字studentQuote。普通答题、没懂、继续或题目核对不是同意。你判断应图解时goals=[]，随后respond.lessonOffer在正文建议并等待，学生拒绝继续引导。已有适用材料可复用，不重复生成。明确要练习才记录practice。memories仅摘取学生本轮明确原话；solutionRequest仅在学生本轮原话主动索要完整答案时填写，quote须逐字引用，题目里的“求解”不算。', inputSchema: turnPlanSchema }) };
   const set: ToolSet = {
     respond: tool({
       description: '向学生回复并结束本次执行：wait_user 等待学生，finish 表示本次目标已全部完成。不能与业务工具同时调用。',
@@ -129,6 +129,7 @@ export const turnPlanSchema = z.object({
     if (goal.type === 'lesson' && (goal.source !== 'student_request' || !goal.requestKind || !goal.studentQuote || (goal.requestKind === 'accept_offer' && !goal.offerMessageId))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: '图文目标须有学生请求原话或对当前建议的同意来源' });
     if (goal.reuseArtifactId && goal.type !== 'lesson') ctx.addIssue({ code: z.ZodIssueCode.custom, message: '仅可复用讲义，不复用题组作答目标' });
   })).max(2),
-  solutionRequested: z.boolean(),
+  solutionRequest: z.object({ quote: z.string().trim().min(1).max(300) }).optional()
+    .describe('仅当学生本轮消息主动索要完整答案或完整解析时填写，quote逐字引用学生的话（至少4个字）。题干里的“求解”“计算”、普通作答、说没懂或要提示都不是请求；拿不准就不填。'),
   conditionCorrection: z.boolean().optional().describe('仅当学生本轮明确说题干条件/指数/正负号/分母写错并要求修改时为true；历史冲突、答题步骤错误、说没懂或拒绝图文均为false'),
 });

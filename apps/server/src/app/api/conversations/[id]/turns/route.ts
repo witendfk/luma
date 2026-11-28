@@ -3,6 +3,7 @@ import { TurnRequest } from '@luma/shared';
 import { drive } from '../../../../../agent/loop';
 import { runService } from '../../../../../services/run.service';
 import { json, requireUser, withRoute } from '../../../../../lib/http';
+import { rateLimit } from '../../../../../lib/rate-limit';
 import { sseResponse } from '../../../../../lib/sse';
 
 export const dynamic = 'force-dynamic';
@@ -14,6 +15,8 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   return withRoute(req, async () => {
     const { userId } = await requireUser(req);
+    // 每次消息都是一轮模型调用：按用户限 30 次/分钟
+    rateLimit(`turns:${userId}`, { points: 30, windowMs: 60_000 });
     const { id } = await params;
     const input = TurnRequest.parse(await req.json());
     const { run, existing } = await runService.startRun(userId, id, input);
