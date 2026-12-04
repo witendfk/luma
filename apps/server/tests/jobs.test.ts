@@ -3,11 +3,26 @@ import test from 'node:test';
 import { db } from '../src/lib/db';
 import { JobLeaseLostError, publishArtifact, touchJob, failJob } from '../src/jobs/shared';
 import { replaceMethod } from './helpers/mock';
+import { markExpiredLeases, stopWorker } from '../src/jobs/runner';
 
 process.env.DATABASE_URL = 'postgresql://review:review@localhost:5432/review';
 delete process.env.OPENAI_BASE_URL;
 
 const lease = { jobId: 'job-A', workerId: 'worker-A' };
+
+test('材料截止时间独立于长租约回收，退出仅释放本worker的任务', async (t) => {
+  const writes: any[] = [];
+  replaceMethod(t, db.generationJob, 'updateMany', async (args: any) => { writes.push(args); return { count: 1 }; });
+  await markExpiredLeases();
+  assert.equal(writes[0].where.OR[1].deadlineAt.lte instanceof Date, true);
+  assert.deepEqual(writes[0].where.OR[1].status.in, ['queued', 'running']);
+  assert.equal(writes[0].data.status, 'failed');
+  await stopWorker();
+  assert.match(writes[1].where.leasedBy, /^worker-/);
+  assert.equal(writes[1].where.status, 'running');
+  assert.equal(writes[1].data.error.retryable, true);
+  assert.equal(writes[1].data.leasedUntil, null);
+});
 
 function fixture(t: any, patch: Record<string, unknown> = {}, latestSubject = 'subject-A') {
   const initial = {

@@ -220,7 +220,13 @@ export async function compactHistory(input: {
       rows.push(row); costs.push(cost); tokens += cost;
     }
   }
-  if (!deferred && rows.length && total() >= input.inputLimit * input.ratio) await compact();
+  if (!deferred && rows.length && total() >= input.inputLimit * input.ratio) {
+    try { await compact(); }
+    catch (error) {
+      if (!(error instanceof CompactionError) || !error.capacity || total() > input.inputLimit) throw error;
+      deferred = true; skipped++;
+    }
+  }
   if (total() > input.inputLimit) throw new CompactionError(deferred ? EXHAUSTED : '最近三轮或当前必要内容超出窗口，原文已保留，请拆分材料');
   return { checkpoint, rows, compressions, skippedCompactions: skipped };
 }

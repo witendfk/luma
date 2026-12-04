@@ -1,3 +1,4 @@
+import { studentFailureMessage } from '../lib/errors';
 import type { MaterialTaskView } from '@luma/shared';
 import { taskFrameFrom } from '../agent/types';
 
@@ -43,7 +44,7 @@ export function projectMaterialTasks(jobs: MaterialJob[], artifacts: MaterialArt
       ...(job.type === 'exercise_set' && !artifact ? { title: '同知识点练习' } : {}),
       historical: job.subjectRevisionId !== revisionId,
       error: job.status === 'succeeded' && !artifact ? { message: '成果暂未载入，请稍后重新打开', retryable: false }
-        : error ? { message: error.message || '本次生成未完成', retryable: error.retryable === true || (job.type === 'summary_card' && error.code === 'MODEL_UNAVAILABLE') } : null };
+        : error ? { message: studentFailureMessage(error.code, error.message), retryable: error.retryable === true || (job.type === 'summary_card' && error.code === 'MODEL_UNAVAILABLE') } : null };
   });
   // Reused material has no new job, but its verified completion still needs a turn-local entry.
   for (const run of runs) for (const goal of taskFrameFrom(run.taskFrame).goals) {

@@ -2,6 +2,7 @@ import { env } from '../lib/env';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '../lib/errors';
 import { ErrorCode } from '@luma/shared';
+import type { ModelStepTiming } from '../lib/model';
 
 export interface ModelReservation {
   purpose: string;
@@ -10,7 +11,8 @@ export interface ModelReservation {
   status: 'pending' | 'unknown' | 'settled';
 }
 export class ModelBudgetError extends ApiError {
-  constructor() { super(ErrorCode.RATE_LIMITED, '本轮模型请求或累计用量已达保护上限，请缩小本次任务范围', 429, false); }
+  constructor(kind: 'requests' | 'usage' = 'requests') { super(ErrorCode.RATE_LIMITED, kind === 'usage'
+    ? '本轮已达到显式配置的用量上限，已有内容已保留。' : '本轮请求次数已达保护上限，已有内容已保留；可以继续提问。', 429, false); }
 }
 
 /**
@@ -20,6 +22,7 @@ export class ModelBudgetError extends ApiError {
  */
 
 export interface RunCounters {
+  timing?: { firstTeachingEmittedAt?: number; firstTeachingMs?: number; firstSummaryMs?: number; summaryChunks?: number; textChunks?: number; replyCompletedAt?: number };
   /** 主 Agent 决策步骤 */
   decisions: number;
   /** 工具往返批次 */
@@ -33,7 +36,7 @@ export interface RunCounters {
   unknownUsageCalls: number;
   background?: { requests: number; input: number; output: number; unknown: number; cachedInput?: number; reservedInput?: number; reservedOutput?: number };
   modelReservations: Record<string, ModelReservation>;
-  calls: Array<{ purpose: string; model: string; attempt: number; durationMs: number; inputTokens: number | null; outputTokens: number | null; cachedInputTokens?: number | null; error?: string }>;
+  calls: Array<{ purpose: string; model: string; attempt: number; durationMs: number; timing?: ModelStepTiming; inputTokens: number | null; outputTokens: number | null; cachedInputTokens?: number | null; error?: string }>;
 
   tokens: { input: number; output: number; cachedInput?: number };
   /** 连续相同失败；成功但没有新信息的检测另存progress。 */
@@ -136,7 +139,7 @@ export function clearFailure(counters: RunCounters): void {
 
 export function modelBudgetAvailable(counters: RunCounters): boolean {
   const totals = modelBudgetTotals(counters);
-  return totals.requests < env().MAX_MODEL_REQUESTS && totals.tokens < env().MAX_RUN_TOKENS;
+  return totals.requests < env().MAX_MODEL_REQUESTS && (env().MAX_RUN_TOKENS === 0 || totals.tokens < env().MAX_RUN_TOKENS);
 }
 
 export function reservedTokens(counters: RunCounters) {
@@ -155,7 +158,10 @@ export function reserveModelRequest(counters: RunCounters, purpose: string, inpu
   limits = { requests: env().MAX_MODEL_REQUESTS, tokens: env().MAX_RUN_TOKENS }): string {
   if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) throw new Error('模型预留额度无效');
   const totals = modelBudgetTotals(counters);
-  if (totals.requests + 1 > limits.requests || totals.tokens + input + output > limits.tokens) throw new ModelBudgetError();
+  if (totals.requests + 1 > limits.requests) throw new ModelBudgetError('requests');
+  // Usage is always recorded, but is not a context-window admission condition.
+  // Only an explicitly enabled cost cap can reject cumulative usage.
+  if (limits.tokens > 0 && totals.tokens + input + output > limits.tokens) throw new ModelBudgetError('usage');
   const callId = randomUUID();
   counters.modelReservations[callId] = { purpose, input, output, status: 'pending' };
   recordModelRequest(counters, purpose);

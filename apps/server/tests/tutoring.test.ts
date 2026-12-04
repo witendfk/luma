@@ -21,8 +21,17 @@ test('实际模型SDK请求收到教学Skill正文和本轮权限，不依赖模
   const sent = model.doStreamCalls[0]!.prompt.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
   assert.ok(sent.includes(await loadTutoringPolicy('dialogue')));
   assert.match(sent, /"allowSolution":false/);
+  assert.match(sent, /没写出结果不等于不会/);
+  assert.match(sent, /已经展示正确判断和理由/);
+  assert.match(sent, /判断、解释或应用/);
+  assert.match(sent, /不采用固定每轮一步/);
+  assert.match(sent, /图解请求持续有效到生成发布/);
+  assert.match(sent, /不要求先完成上轮作答/);
   assert.doesNotMatch(sent, /github\.com|\/tmp\/|当前仅完成规格|解题每轮只推进一层/);
   assert.match(sent, /respond\.learning/);
+  assert.match(sent, /优先高中课内常用、前置知识少/);
+  assert.match(sent, /正数的和固定而求乘积最值，优先基本不等式/);
+  assert.match(sent, /不同时附加另一道迁移验证/);
   assert.doesNotMatch(sent, /专用存储尚未接通/);
 });
 
@@ -31,6 +40,7 @@ test('后台任务包含相同教学方法，但任务范围和JSON协议仍由�
     const prompt = await loadTeachingTaskPrompt(name);
     const task = name === 'practice' ? 'practice' : 'lesson';
     assert.ok(prompt.includes(await loadTutoringPolicy(task)));
+    assert.match(prompt, /知识点、学习节点、正文和材料沿同一教学主线/);
     assert.match(prompt, /JSON/);
     assert.match(prompt, name === 'practice' ? /不重新摸底、不创建路线、不等待回答/ : /不与学生现场对话，不等待回答/);
   }

@@ -83,14 +83,14 @@ async function ask(id: string, hint = false): Promise<void> {
           <template v-if="study.stage === 'intro'">
             <text class="eyebrow">PRACTICE</text><text class="page-title">试着自己走一遍。</text><text class="intro">{{ study.exercises.length }} 道同知识点练习，先独立尝试，再对照解析自评。</text>
             <view class="route"><text class="route-active">独立尝试</text><text>对照解析</text><text>回顾巩固</text></view>
-            <view v-for="(exercise, i) in study.exercises" :key="exercise.id" class="task-row"><text class="number">{{ String(i + 1).padStart(2, '0') }}</text><view><text class="task-title">{{ exercise.topic }}</text><text class="muted">{{ difficultyLabel(exercise.difficulty) }} · {{ exercise.purpose }}</text></view></view>
+            <view v-for="(exercise, i) in study.exercises" :key="exercise.id" class="task-row"><text class="number">{{ String(i + 1).padStart(2, '0') }}</text><view><text class="task-title">{{ exercise.topic }}</text><text class="muted">{{ difficultyLabel(exercise.difficulty) }}</text></view></view>
             <text class="footnote">作答会自动保存，暂时不会也可以先记下来。</text>
           </template>
           <template v-else-if="study.stage === 'doing' && study.current">
             <view class="progress"><text>第 {{ study.index + 1 }} / {{ study.exercises.length }} 题</text><text>{{ study.answered }} 题已有记录</text></view>
             <view class="progress-line"><view :style="{ width: (study.index + 1) / study.exercises.length * 100 + '%' }" /></view>
             <view class="question-nav"><button v-for="(ex, i) in study.exercises" :key="ex.id" :disabled="study.busy" :class="{ active: study.index === i, recorded: study.attempt?.exercises[i]?.myAnswer?.textDraft || study.attempt?.exercises[i]?.myAnswer?.photoIds.length || study.attempt?.exercises[i]?.myAnswer?.markedUnknown }" :aria-label="`跳到第 ${i + 1} 题`" @tap="jump(i)">{{ i + 1 }}</button></view>
-            <text class="eyebrow">{{ study.current.topic }} · {{ difficultyLabel(study.current.difficulty) }}</text><view class="exercise-stem"><StudyText :text="study.current.stem" /></view><text class="purpose">{{ study.current.purpose }}</text>
+            <text class="eyebrow">{{ study.current.topic }} · {{ difficultyLabel(study.current.difficulty) }}</text><view class="exercise-stem"><StudyText :text="study.current.stem" /></view>
             <view class="answer-heading"><text>我的思路与答案</text><view class="answer-heading-tools"><button v-if="draft.trim()" :disabled="study.busy" @tap="answerEditing = !answerEditing; keyboard = 0">{{ answerEditing ? '查看排版' : '修改作答' }}</button><text class="saved">{{ study.saving ? '正在保存…' : study.dirty.length ? '待同步' : '已保存' }}</text></view></view>
             <textarea v-if="answerEditing || !draft.trim()" :key="study.current.id" v-model="draft" :disabled="study.busy" class="draft" :maxlength="8000" placeholder="写下第一步，或试着完整推一遍…" :adjust-position="false" :show-confirm-bar="false" @focus="answerEditing = true" @keyboardheightchange="keyboard = $event.detail.height" />
             <view v-else class="answer-preview"><StudyText :text="draft" /></view>
@@ -109,7 +109,7 @@ async function ask(id: string, hint = false): Promise<void> {
             <view v-for="(exercise, i) in study.attempt?.exercises" :id="`review-${exercise.id}`" :key="exercise.id" class="review-section">
               <text class="task-title">{{ String(i + 1).padStart(2, '0') }} · {{ exercise.topic }}</text><view class="review-stem"><StudyText :text="exercise.stem" /></view>
               <view class="my-answer"><text class="small-label">我的作答</text><StudyText :text="exercise.myAnswer?.textDraft || (exercise.myAnswer?.photoIds.length ? '已添加作答照片' : exercise.myAnswer?.markedUnknown ? '暂时不会，待讲解' : '未填写作答')" /><button v-if="exercise.myAnswer?.photoIds.length" class="photo-add" @tap="previewRemoteAttachments(exercise.myAnswer.photoIds)"><LumaIcon name="photo" :size="14" />查看 {{ exercise.myAnswer.photoIds.length }} 张作答照片</button></view>
-              <view class="reference"><text class="small-label">参考答案与解析</text><StudyText :text="exercise.answer ?? ''" /><StudyText :text="exercise.analysis ?? ''" /></view>
+              <view v-if="exercise.purpose" class="purpose"><StudyText :text="exercise.purpose" /></view><view class="reference"><text class="small-label">参考答案与解析</text><StudyText :text="exercise.answer ?? ''" /><StudyText :text="exercise.analysis ?? ''" /></view>
               <text v-if="exercise.myAnswer?.hintsUsed || exercise.myAnswer?.solutionViewedAt" class="help-note">本题曾请求{{ exercise.myAnswer?.solutionViewedAt ? '解析' : '提示' }}，请结合实际过程自评。</text>
               <view class="rating-row"><button v-for="rating in ratings" :key="rating.value" :disabled="study.busy || study.isHistorical || study.stage === 'summary'" :class="{ selected: exercise.myAnswer?.selfEval === rating.value }" @tap="study.rate(exercise.id, rating.value)"><text class="rating-dot">{{ exercise.myAnswer?.selfEval === rating.value ? '●' : '○' }}</text>{{ rating.label }}</button></view>
               <button class="ask-link" :disabled="study.busy" @tap="ask(exercise.id)">没看懂解析？围绕这题问问<LumaIcon name="arrow-diagonal" :size="12" /></button>

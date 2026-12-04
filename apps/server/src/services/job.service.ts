@@ -4,9 +4,9 @@ import { env } from '../lib/env';
 import { initialCounters } from '../agent/limits';
 import { assistantToolCallsMessage, userTextMessage } from '../agent/protocol';
 import { PROMPT_VERSION } from '../agent/prompts';
-import type { Diagram, JobStatus, JobView } from '@luma/shared';
+import { ErrorCode, type Diagram, type JobStatus, type JobView } from '@luma/shared';
 import { db } from '../lib/db';
-import { invalidFormat, notFound, conversationBusy, revisionConflict } from '../lib/errors';
+import { ApiError, studentFailureMessage, invalidFormat, notFound, conversationBusy, revisionConflict } from '../lib/errors';
 import { presentDiagram } from '../lib/teaching-graphic';
 import { taskFrameFrom } from '../agent/types';
 
@@ -60,7 +60,7 @@ export const jobService = {
       error: error
         ? {
             code: error.code ?? 'INTERNAL',
-            message: error.message ?? '生成失败',
+            message: studentFailureMessage(error.code, error.message),
             retryable: error.retryable === true || (job.type === 'summary_card' && error.code === 'MODEL_UNAVAILABLE'),
           }
         : null,
@@ -74,7 +74,8 @@ export const jobService = {
     });
     if (!job) throw notFound('任务');
     if (job.status !== 'failed') throw invalidFormat('仅失败的任务可以重试');
-    const failure = job.error as { retryable?: boolean; code?: string } | null;
+    const failure = job.error as { retryable?: boolean; code?: string; message?: string } | null;
+    if (failure?.code === 'MODEL_QUOTA') throw new ApiError(ErrorCode.MODEL_QUOTA, studentFailureMessage(failure.code, failure.message), 429, false);
     if (!failure?.retryable && !(job.type === 'summary_card' && failure?.code === 'MODEL_UNAVAILABLE')) throw invalidFormat('该任务需要修正配置或输入后再生成');
     await assertRetryWithinDepth(db, job);
 
@@ -84,18 +85,19 @@ export const jobService = {
       if (existing) return existing;
       const latest = await tx.subjectRevision.findFirst({ where: { subjectId: job.subjectId }, orderBy: { version: 'desc' } });
       if (!latest?.confirmedAt || latest.id !== job.subjectRevisionId) throw revisionConflict();
+      const payload = (job.payload ?? {}) as Record<string, unknown>;
+      const detached = payload.delivery === 'background' || (job.type === 'summary_card' && payload.trigger === 'verified_understanding');
       const active = await tx.agentRun.findFirst({ where: { conversationId: job.conversationId, status: { in: ['running', 'waiting_job'] } } });
-      if (active && active.id !== job.runId) throw conversationBusy();
-      if (active) await tx.agentRun.update({ where: { id: active.id }, data: { status: 'cancelled', finishedAt: new Date() } });
+      if (!detached && active && active.id !== job.runId) throw conversationBusy();
+      if (!detached && active) await tx.agentRun.update({ where: { id: active.id }, data: { status: 'cancelled', finishedAt: new Date() } });
       const original = job.runId ? await tx.agentRun.findUnique({ where: { id: job.runId } }) : null;
       if (!original) throw invalidFormat('原任务缺少运行记录，请重新生成');
       const originalFrame = taskFrameFrom(original.taskFrame);
       const callId = `retry_${randomUUID()}`;
       const toolName = job.type === 'lesson' ? 'createLesson' : job.type === 'summary_card' ? 'createSummaryCard' : 'createPractice';
-      const payload = (job.payload ?? {}) as Record<string, unknown>;
       if (!payload.subjectText) throw invalidFormat('原任务缺少输入快照，请重新生成');
-      if (job.type === 'summary_card' && payload.trigger === 'verified_understanding') {
-        // Completion summaries are detached background work: retry the image task, never re-run teaching or celebrate again.
+      if (detached) {
+        // Retry only the failed material. Do not lock the composer or append a model-generated completion announcement.
         return tx.generationJob.create({ data: { type: job.type, conversationId: job.conversationId, subjectId: job.subjectId,
           subjectRevisionId: job.subjectRevisionId, runId: job.runId, status: 'queued', idempotencyKey: `retry:${job.id}`,
           retryOfJobId: job.id, payload: job.payload as Prisma.InputJsonValue, deadlineAt: new Date(Date.now() + env().JOB_TOTAL_MS),

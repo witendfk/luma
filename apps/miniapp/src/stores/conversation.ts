@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { onScopeDispose, ref } from 'vue';
+import { nextTick, onScopeDispose, ref } from 'vue';
 import * as api from '@/api/conversations';
 import type { StreamEvent, TurnRequest, LearningSubjectView, ProgressView, TeachingReply, MaterialTaskView } from '@luma/shared';
 import { retryJob, requestSummaryCard } from '@/api/jobs';
@@ -11,7 +11,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const currentId = ref<string | null>(null);
   const title = ref('');
   const archivedAt = ref<string | null>(null);
-  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reply?: TeachingReply; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent }>>([]);
+  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reasoningSummary?: string; reply?: TeachingReply; diagrams?: import('@luma/shared').Diagram[]; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent }>>([]);
   // 服务端每页只返回最新 30 条：olderCursor 是上一页的游标，olderCount 是列表前方已前插的更早消息条数。
   const olderCursor = ref<string | null>(null);
   const olderCount = ref(0);
@@ -33,6 +33,9 @@ export const useConversationStore = defineStore('conversation', () => {
   const materialTasks = ref<MaterialTaskView[]>([]);
   const retryingJobId = ref<string | null>(null);
   const generating = ref(false);
+  const progressPhase = ref<'preparing' | 'generating' | 'tool'>('preparing');
+  const progressTool = ref('');
+  const thinkingSummaries = ref<Record<string, string>>({});
   const stopping = ref(false);
   const reconnecting = ref(false);
   const needsReconnect = ref(false);
@@ -64,6 +67,7 @@ export const useConversationStore = defineStore('conversation', () => {
     streamHandle = null;
     clearTimeout(polling); clearTimeout(materialPolling);
     generating.value = false;
+    progressPhase.value = 'preparing'; progressTool.value = '';
     reconnecting.value = false;
   }
 
@@ -81,6 +85,7 @@ export const useConversationStore = defineStore('conversation', () => {
     title.value = '';
     archivedAt.value = null;
     messages.value = [];
+    thinkingSummaries.value = {};
     olderCursor.value = null; olderCount.value = 0; loadingOlder.value = false; olderSubjectId = undefined;
     subject.value = null;
     recognition.value = null;
@@ -97,6 +102,7 @@ export const useConversationStore = defineStore('conversation', () => {
     stopping.value = false;
     reconnecting.value = false; needsReconnect.value = false;
     error.value = '';
+    progressPhase.value = 'preparing'; progressTool.value = '';
   }
   onScopeDispose(onSessionCleared(reset));
 
@@ -132,14 +138,19 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!detail.activeRun && !generating.value && detail.latestRun) {
       waitingJob.value = false; currentRunId.value = null;
       const failed = ['failed', 'cancelled'].includes(detail.latestRun.status);
-      retryRunId.value = failed ? detail.latestRun.id : null;
+      retryRunId.value = failed && (detail.latestRun.status === 'cancelled' || detail.latestRun.error?.retryable !== false) ? detail.latestRun.id : null;
+      if (failed && detail.latestRun.error?.retryable === false) lastTurn = null;
       if (failed) error.value = detail.latestRun.error?.message ?? (detail.latestRun.status === 'cancelled' ? '本次回复已停止' : '生成失败，请重试');
       else error.value = '';
     }
     needsReconnect.value = false;
     if (history && revision === messageVersion) {
-      messages.value = mapMessages(history.items);
-      olderCursor.value = history.nextCursor; olderSubjectId = subjectId; olderCount.value = 0;
+      const latest = mapMessages(history.items);
+      const sameScope = olderSubjectId === subjectId && olderCount.value > 0;
+      const loaded = sameScope ? messages.value.filter((m) => !latest.some((row) => row.id === m.id) && !m.id.startsWith('local_')) : [];
+      messages.value = [...loaded, ...latest];
+      if (!sameScope) olderCursor.value = history.nextCursor;
+      olderSubjectId = subjectId; olderCount.value = loaded.length;
     }
   }
 
@@ -149,6 +160,8 @@ export const useConversationStore = defineStore('conversation', () => {
     return items.map((message) => ({
       id: message.id, runId: message.runId, role: message.role, incomplete: message.status === 'incomplete',
       reply: (message.content as { reply?: TeachingReply }).reply,
+      reasoningSummary: (message.content as { reasoningSummary?: string }).reasoningSummary ?? thinkingSummaries.value[message.runId ?? ''],
+      diagrams: (message.content as { inlineDiagrams?: import('@luma/shared').Diagram[] }).inlineDiagrams,
       completion: (message.content as { learningCompletion?: import('@luma/shared').LearningCompletedEvent }).learningCompletion,
       text: ((message.content as { blocks?: Array<{ type: string; text?: string }> }).blocks ?? [])
         .filter((block) => block.type === 'text').map((block) => block.text ?? '').join('\n'),
@@ -181,7 +194,7 @@ export const useConversationStore = defineStore('conversation', () => {
   // A completion image runs independently of the teaching run and must not lock the composer.
   function scheduleMaterialPoll(version: number, session: number): void {
     clearTimeout(materialPolling);
-    if (!materialTasks.value.some((t) => t.type === 'summary_card' && ['queued', 'running'].includes(t.status))) return;
+    if (!materialTasks.value.some((t) => ['queued', 'running'].includes(t.status))) return;
     materialPolling = setTimeout(async () => {
       if (version !== openVersion || session !== sessionVersion()) return;
       try { await refresh(false); } catch {
@@ -215,7 +228,7 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  function appendLocalMessage(msg: { role: 'user' | 'assistant'; text: string; runId?: string }): void {
+  function appendLocalMessage(msg: { role: 'user' | 'assistant'; text: string; runId?: string; reasoningSummary?: string }): void {
     messages.value.push({ id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ...msg });
   }
 
@@ -264,8 +277,10 @@ export const useConversationStore = defineStore('conversation', () => {
   async function send(text: string, action?: TurnRequest['action'], subjectType: 'question' | 'knowledge' = 'question', intent?: api.LearningIntent, retryInput?: Partial<TurnRequest>, focus?: Pick<TurnRequest, 'artifactId' | 'artifactVersion' | 'sectionId' | 'attemptId' | 'exerciseId' | 'practiceMode'>): Promise<void> {
     if (generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
     const version = openVersion, session = sessionVersion(), turn = ++turnVersion;
+    const sentAt = Date.now(); let firstVisible = false;
     messageVersion += 1;
     generating.value = true;
+    progressPhase.value = 'preparing'; progressTool.value = '';
     error.value = '';
     try {
       if (!currentId.value) {
@@ -285,9 +300,29 @@ export const useConversationStore = defineStore('conversation', () => {
         if (version !== openVersion || session !== sessionVersion() || turn !== turnVersion) return;
         if (event.type === 'run.started') {
           currentRunId.value = event.runId;
+          delete thinkingSummaries.value[event.runId];
+          progressPhase.value = 'preparing'; progressTool.value = '';
           const last = messages.value[messages.value.length - 1];
           if (last?.role === 'user' && !last.runId) last.runId = event.runId;
         }
+        if (event.type === 'run.progress') { progressPhase.value = event.phase; progressTool.value = ''; }
+        if (event.type === 'thinking.summary') {
+          thinkingSummaries.value[event.runId] = ((thinkingSummaries.value[event.runId] ?? '') + event.delta).slice(0, 1800);
+          const last = messages.value[messages.value.length - 1];
+          if (last?.role === 'assistant' && last.runId === event.runId && last.incomplete) last.reasoningSummary = thinkingSummaries.value[event.runId];
+          else { appendLocalMessage({ role: 'assistant', text: '', runId: event.runId, reasoningSummary: event.delta }); messages.value[messages.value.length - 1]!.incomplete = true; }
+        }
+        if (event.type === 'thinking.reset') {
+          delete thinkingSummaries.value[event.runId];
+          const index = messages.value.findIndex((m) => m.role === 'assistant' && m.runId === event.runId && m.incomplete);
+          if (index >= 0) {
+            const message = messages.value[index]!;
+            delete message.reasoningSummary;
+            if (!message.text) messages.value.splice(index, 1);
+          }
+        }
+        if (event.type === 'tool.started') { progressPhase.value = 'tool'; progressTool.value = event.tool; }
+        if (event.type === 'tool.finished') { progressPhase.value = 'generating'; progressTool.value = ''; }
         if (event.type === 'route.updated') applyLearningRoute(event.route);
         if (event.type === 'learning.completed' && event.subjectRevisionId === subject.value?.id) completedLearning.value = event;
         if (event.type === 'text.reset') {
@@ -295,6 +330,11 @@ export const useConversationStore = defineStore('conversation', () => {
           if (last?.role === 'assistant' && last.runId === event.runId && last.incomplete) messages.value.pop();
         }
         if (event.type === 'text.delta') {
+          if (!firstVisible && event.delta.trim()) { firstVisible = true; void nextTick(() => {
+            if (version === openVersion && session === sessionVersion() && turn === turnVersion) {
+              try { uni.setStorageSync('luma_latency:last', { runId: event.runId, firstVisibleMs: Date.now() - sentAt, observedAt: new Date().toISOString() }); } catch { /* measurement must not block learning */ }
+            }
+          }); }
           const last = messages.value[messages.value.length - 1];
           if (last?.role === 'assistant' && last.runId === event.runId && last.incomplete) last.text += event.delta;
           else { appendLocalMessage({ role: 'assistant', text: event.delta, runId: event.runId }); messages.value[messages.value.length - 1]!.incomplete = true; }
@@ -309,7 +349,8 @@ export const useConversationStore = defineStore('conversation', () => {
         }
         if (event.type === 'run.failed' || event.type === 'run.cancelled') {
           generating.value = false;
-          retryRunId.value = event.runId; currentRunId.value = null;
+          retryRunId.value = event.type === 'run.failed' && event.error.retryable === false ? null : event.runId; currentRunId.value = null;
+          if (event.type === 'run.failed' && event.error.retryable === false) lastTurn = null;
           if (event.type === 'run.failed') error.value = event.error.message;
         }
       };
@@ -481,5 +522,5 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return { generateSummary, requestingSummaryId, summaryErrors, completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
-    stopping, reset, open, refresh, loadOlderMessages, olderCursor, olderCount, loadingOlder, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
+    stopping, thinkingSummaries, progressPhase, progressTool, reset, open, refresh, loadOlderMessages, olderCursor, olderCount, loadingOlder, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
 });

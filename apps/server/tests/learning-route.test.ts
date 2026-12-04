@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { combinedSupport, LearningUpdateError, validateCriteria } from '../src/services/learning-route';
+import { combinedSupport, LearningUpdateError, validateCriteria, assertReplyLearningFocus } from '../src/services/learning-route';
 import { assembleSystem } from '../src/agent/context';
 import { contentProfileRules, MATH_PROFILE, requireMaterialProfile, UNCONFIGURED_PROFILE } from '../src/agent/content-profile';
 import { nativeToolSet } from '../src/agent/tools';
@@ -11,6 +11,12 @@ import { taskFrameFrom, type TaskFrame } from '../src/agent/types';
 
 const criteria = [{ id: 'reason', description: '能说明判断的理由', requiresIndependent: true }];
 const response = [{ criterionId: 'reason', evidenceType: 'reasoning', met: true, quote: '变化量之比不变', feedback: '说明了比值不变' }];
+test('正文声明的讨论节点须与事务保存后的焦点一致，保持未通过状态仍可换节点',()=>{
+  const route={currentNodeId:'first',nodes:[{id:'first'},{id:'second'}]};
+  assert.doesNotThrow(()=>assertReplyLearningFocus(route,'first'));
+  for(const id of [undefined,'second','foreign'])assert.throws(()=>assertReplyLearningFocus(route,id),LearningUpdateError);
+  assert.doesNotThrow(()=>assertReplyLearningFocus({...route,currentNodeId:'second'},'second'));
+});
 test('评价可携带后续验证，不能脱离旧题评价或在暂停/结束时设置', () => {
   const followupCheck = { nodeId: 'next-node', prompt: '请在一个新情境中解释变化量之比。', taskKind: 'application' };
   const update = { action: 'update', routeId: 'route', expectedVersion: 2,
@@ -81,7 +87,7 @@ test('未配置内容不加载数学规则，不暴露材料工具，既有数�
   assert.throws(() => requireMaterialProfile(UNCONFIGURED_PROFILE), /没有可用/);
   assert.throws(() => requireMaterialProfile({ id: 'math', version: '999' }));
   assert.deepEqual(requireMaterialProfile(undefined), MATH_PROFILE);
-  assert.match(await contentProfileRules(MATH_PROFILE), /quadratic\/geometry/);
+  assert.match(await contentProfileRules(MATH_PROFILE), /quadratic.*geometry/);
 });
 
 test('待确认范围与未支持领域分开，旧运行的占位配置也不会误报不支持数学', async () => {
@@ -96,7 +102,7 @@ test('待确认范围与未支持领域分开，旧运行的占位配置也不�
   }
   for (const contentProfile of [undefined, UNCONFIGURED_PROFILE]) {
     const classified = await assembleSystem({ ...policy, subjectConfirmed: true }, { kind: 'chat', planned: false, contentProfile, goals: [] });
-    assert.match(classified, /本步仅调用planTurn/);
+    assert.match(classified, /直接调用respond/);
     assert.match(classified, /历史回复关于缺少配置的说法不是能力依据/);
     assert.match(classified, /"contentProfile":null/);
     assert.doesNotMatch(classified, /当前内容尚未配置教学能力/);

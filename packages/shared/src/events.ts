@@ -16,6 +16,13 @@ export const RunStartedEvent = z.object({
   runId: RunId,
 });
 
+/** Concrete high-level activity; never contains model reasoning text. */
+export const RunProgressEvent = z.object({
+  type: z.literal('run.progress'),
+  runId: RunId,
+  phase: z.enum(['preparing', 'generating']),
+});
+
 export const TextDeltaEvent = z.object({
   type: z.literal('text.delta'),
   runId: RunId,
@@ -24,6 +31,13 @@ export const TextDeltaEvent = z.object({
 });
 
 export const TextResetEvent = z.object({ type: z.literal('text.reset'), runId: RunId });
+
+/** Public explanation of approach, generated for the student; never private reasoning. */
+export const ThinkingSummaryEvent = z.object({
+  type: z.literal('thinking.summary'), runId: RunId,
+  delta: z.string().max(1800),
+});
+export const ThinkingResetEvent = z.object({ type: z.literal('thinking.reset'), runId: RunId });
 
 export const ToolStartedEvent = z.object({
   type: z.literal('tool.started'),
@@ -111,8 +125,11 @@ export const StreamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('route.updated'), runId: RunId, route: LearningRouteSnapshot }),
   LearningCompletedEvent,
   RunStartedEvent,
+  RunProgressEvent,
   TextDeltaEvent,
   TextResetEvent,
+  ThinkingSummaryEvent,
+  ThinkingResetEvent,
   ToolStartedEvent,
   ToolFinishedEvent,
   ArtifactUpdatedEvent,

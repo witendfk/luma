@@ -221,3 +221,14 @@ test('窗口还有余量时，压缩放不下逐字事实不终止本轮；到�
   await assert.rejects(compactHistory({ ...base, pages: pages(history), inputLimit: 800 + cost - 100 }), /新建对话继续/);
   assert.equal(calls, 2, '同一趟里不为同一次容量失败多付一次摘要调用');
 });
+
+
+test('历史末尾的压缩容量不足也允许窗口内原文继续，不只保护循环内压缩', async () => {
+  const rows: HistoryRow[] = [{ id: 'u0', createdAt: new Date(0), role: 'user', content: '条件x>0' }, { id: 'a0', createdAt: new Date(1), role: 'assistant', content: '先观察定义域' }, { id: 'u1', createdAt: new Date(2), role: 'user', content: '为什么'.repeat(100) }];
+  let calls = 0;
+  const size = rows.reduce((n, r) => n + estimateTokens({ role: r.role, content: r.content }), 0) + 600;
+  const result = await compactHistory({ pages: pages(rows), previous: null, protectedFrom: rows[2]!, fixedTokens: 500, outputReserve: 100,
+    inputLimit: Math.ceil(size / .81), ratio: .8, summaryTokens: 20, relaxedSummaryTokens: 30,
+    summarize: async () => { calls++; return { notes: [{ kind: 'constraint', text: '条件说明'.repeat(140), refs: ['u0'], quote: 'x>0' }], coverage: [{ messageId: 'u0', disposition: 'retained', refs: ['u0'], reason: '保留条件' }] }; }, save: async () => { throw new Error('不能保存超预算摘要'); } });
+  assert.equal(result.rows.length, 3); assert.equal(result.skippedCompactions, 1); assert.equal(calls, 1);
+});

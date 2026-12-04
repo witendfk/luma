@@ -32,6 +32,18 @@ import { getLessonPractice } from '@/api/practice';
 import { useConversationStore } from '@/stores/conversation';
 
 const store = useConversationStore();
+const progressLabel = computed(() => {
+  if (store.progressPhase === 'tool') {
+    const labels: Record<string, string> = {
+      readLearningContext: '正在查阅当前题目和学习记录…',
+      createLesson: '正在准备图文讲解…',
+      createPractice: '正在准备练习题…',
+      recognizeMaterial: '正在识别你上传的内容…',
+    };
+    return labels[store.progressTool] ?? '正在处理本轮学习任务…';
+  }
+  return store.progressPhase === 'preparing' ? '正在整理题目和学习上下文…' : '正在生成教学回复…';
+});
 async function routeAction(action: 'pause' | 'resume' | 'skip' | 'revisit', nodeId?: string): Promise<void> {
   try { await store.actOnRoute(action, nodeId); }
   catch (err) { uni.showToast({ title: err instanceof Error ? err.message : '进度暂未更新，请重试', icon: 'none' }); }
@@ -116,13 +128,13 @@ function focusMaterial(): void {
 }
 watch(() => targetTask.value?.id + ':' + targetTask.value?.status, () => { if (targetJobId.value) focusMaterial(); });
 const currentTaskPending = computed(() => store.materialTasks.some((t) => !t.historical && ['queued', 'running'].includes(t.status)));
-const streaming = computed(() => store.generating && store.messages.some((m) => m.runId === store.currentRunId && m.role === 'assistant' && m.incomplete && m.text));
+const streaming = computed(() => store.generating && store.messages.some((m) => m.runId === store.currentRunId && m.role === 'assistant' && m.incomplete && (m.text || m.reasoningSummary)));
 const subquestions = computed(() => store.subject?.subquestions ?? []);
 const activePart = computed(() => subquestions.value[store.subject?.activeSubquestionIndex ?? 0]);
 const confirmLabel = computed(() => store.subject?.content.intent === 'practice' ? '确认范围，开始练习' : isKnowledge.value ? '确认范围，开始讲解' : '题目无误，继续');
-onHide(() => { if (!UI_MOCK) void store.saveDraft(draft.value).catch(() => { store.error = '草稿暂未保存，请重试'; }); pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); });
+onHide(() => { if (!UI_MOCK) void store.saveDraft(draft.value).catch(() => { store.error = '草稿暂未保存，请重试'; }); pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); clearTimeout(scrollTimer); scrollTimer = undefined; });
 // 离开页面前先存一次草稿：只存属于当前会话的，失败静默。
-onUnload(() => { pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); if (!UI_MOCK && ownsDraft(draftOwner, store.currentId)) void store.saveDraft(draft.value).catch(() => {}); if (!previewStudy.value) store.stopStream(); });
+onUnload(() => { pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); clearTimeout(scrollTimer); scrollTimer = undefined; if (!UI_MOCK && ownsDraft(draftOwner, store.currentId)) void store.saveDraft(draft.value).catch(() => {}); if (!previewStudy.value) store.stopStream(); });
 onLoad(async (query) => {
   try {
     if (query?.id) {
@@ -158,6 +170,18 @@ function scrollToEnd(): void {
   void nextTick(() => { if (followOutput.value) scrollTarget.value = 'thread-end'; });
 }
 let scrollSample = 0, threadScrollTop = 0;
+let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleScrollToEnd(): void {
+  if (scrollTimer !== undefined) return;
+  // Coalesce token bursts while retaining the empty -> anchor change required
+  // by scroll-into-view. This is rendering scheduling, never a visible timer.
+  scrollTimer = setTimeout(() => {
+    scrollTimer = undefined;
+    if (!pageActive || !followOutput.value) return;
+    scrollTarget.value = '';
+    void nextTick(() => { if (pageActive && followOutput.value) scrollTarget.value = 'thread-end'; });
+  }, 80);
+}
 function onThreadScroll(event: { detail: { scrollTop: number; scrollHeight: number } }): void {
   const sample = ++scrollSample;
   threadScrollTop = event.detail.scrollTop;
@@ -169,8 +193,8 @@ function onThreadScroll(event: { detail: { scrollTop: number; scrollHeight: numb
   }).exec();
 }
 // 前插的更早消息不算新回复：文本只从已加载的更早消息之后算起，前插不会触发跟底或“查看新回复”。
-watch(() => store.messages.slice(store.olderCount).map((message) => message.text).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
-  if (followOutput.value) scrollToEnd(); else newOutput.value = true;
+watch(() => store.messages.slice(store.olderCount).map((message) => (message.reasoningSummary ?? '') + message.text).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
+  if (followOutput.value) scheduleScrollToEnd(); else newOutput.value = true;
 });
 // 回到顶部时加载更早的一页。前插会把正在看的内容往下推：还在顶部就锚回前插前的第一条；等待期间已经滚远的保持原位（50 与 scroll-view 默认 upper-threshold 一致）。
 async function loadOlder(): Promise<void> {
@@ -420,12 +444,12 @@ function simulate(): void {
           <button v-if="previewMeta.recognition === 'reading'" @tap="recognitionAction('cancel')">取消本次读取</button><button v-else @tap="recognitionAction('retry')">重新读取</button>
         </view>
         <view v-if="store.subject?.confirmedAt" class="subject-summary">
-          <button class="summary-toggle" :aria-label="summaryOpen ? '收起已确认内容' : '展开已确认内容'" @tap="summaryOpen = !summaryOpen"><view><text class="summary-label">{{ isKnowledge ? '学习范围已确认' : '题目已确认' }}<text v-if="activePart"> · 第 {{ (store.subject.activeSubquestionIndex ?? 0) + 1 }} 问</text></text><view v-if="!summaryOpen" class="summary-preview">{{ studyPreview(store.subject.content.text ?? "") }}</view></view><LumaIcon :name="summaryOpen ? 'chevron-up' : 'chevron-down'" :size="14" /></button>
+          <button class="summary-toggle" :aria-label="summaryOpen ? '收起已确认内容' : '展开已确认内容'" @tap="summaryOpen = !summaryOpen"><view><text class="summary-label">{{ sourceIds.length ? (isKnowledge ? '学习范围已确认' : '题目已确认') : (isKnowledge ? '当前学习范围' : '当前题目') }}<text v-if="activePart"> · 第 {{ (store.subject.activeSubquestionIndex ?? 0) + 1 }} 问</text></text><view v-if="!summaryOpen" class="summary-preview">{{ studyPreview(store.subject.content.text ?? "") }}</view></view><LumaIcon :name="summaryOpen ? 'chevron-up' : 'chevron-down'" :size="14" /></button>
           <view v-if="summaryOpen" class="summary-details"><view class="subject-text"><StudyText :text="store.subject.content.text ?? ''" /></view><view v-if="activePart" class="check-note"><StudyText :text="`当前小问：${activePart}`" /></view><button class="edit-action" :disabled="store.generating || store.confirmingSubject" @tap="edit">{{ isKnowledge ? '修改学习范围' : '修改题目' }}</button></view>
         </view>
         <view v-if="!store.messages.length && !store.subject && !previewMeta && !store.recognition" class="empty"><text class="empty-symbol">✳</text><text>从你卡住的那一步，开始。</text><text class="empty-caption">写下题目或知识点，我陪你一起想。</text></view>
         <view v-for="msg in store.messages" :key="msg.id" :id="`msg-${msg.id}`">
-          <MessageBubble :role="msg.role" :text="msg.text" :reply="msg.reply" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
+          <MessageBubble :role="msg.role" :text="msg.text" :reasoning-summary="msg.reasoningSummary" :reply="msg.reply" :diagrams="msg.diagrams" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
           <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id"
             :has-task="store.materialTasks.some(t => t.type === 'summary_card' && t.runId === msg.completion?.runId)"
             :disabled="msg.completion.subjectRevisionId !== store.subject?.id"
@@ -442,7 +466,7 @@ function simulate(): void {
           <text class="check-note">{{ store.subject.version > 1 ? '后续讲解与练习将依据修改后的内容。' : isKnowledge ? '确认要学习的内容，不清楚的范围可以先补充。' : '请检查题干、公式和已知条件。' }}</text>
           <text v-for="(item, index) in uncertainties" :key="index" class="check-note">待核对：{{ item }}</text><view class="confirmation-actions"><button class="edit-action" :disabled="busy || store.generating || store.editingSubject" @tap="edit">{{ isKnowledge ? '补充内容' : '修改题目' }}</button><button class="confirm-action" :disabled="busy || store.generating || store.editingSubject" @tap="onConfirm">{{ busy ? '正在确认…' : confirmLabel }}</button></view>
         </view>
-        <view v-if="store.generating && !streaming && !store.reconnecting" class="progress-state"><view class="pulse" /><text>Luma 正在整理思路…</text></view>
+        <view v-if="store.generating && !streaming && !store.reconnecting" class="progress-state"><view class="pulse" /><text>Luma {{ progressLabel }}</text></view>
         <view v-if="store.waitingJob && !currentTaskPending && !store.reconnecting" class="progress-state"><view class="pulse" /><text>Luma 正在整理回复…</text></view>
         <view v-if="store.reconnecting" class="progress-state"><view class="pulse" /><text>正在重新连接，核对已保存的回复…</text></view>
         <view v-if="store.error && !store.reconnecting" class="error"><text>{{ store.error }}</text><text class="error-caption">已完成的对话仍会保留。</text><button v-if="store.needsReconnect" class="retry-link" @tap="store.reconnect">重新连接</button><button v-else-if="store.retryRunId && !store.generating && !store.waitingJob" class="retry-link" @tap="store.retry">重新生成这次回复</button></view>

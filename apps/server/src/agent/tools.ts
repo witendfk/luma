@@ -3,6 +3,7 @@ import { tool, type ToolSet } from 'ai';
 import { TeachingUpdate } from './teaching-state';
 import { TeachingReply } from '@luma/shared';
 import { LearningAssistance, LearningUpdate } from './learning-contracts';
+import { DiagramSupport } from './graphic-support';
 
 /**
  * 业务工具定义：教学材料工具与总结图卡共用受控执行器。
@@ -26,12 +27,12 @@ export const toolDefinitions: ToolDefinition[] = [
     description: '读取当前对象版本的题目、指定讲义、练习或消息；可按消息游标回读。按权限投影，不含其他会话或其他练习题答案',
     kind: 'short',
     inputSchema: z.object({
-      ref: z.enum(['subject', 'artifacts', 'attempt', 'messages', 'tool_result']),
+      ref: z.enum(['subject', 'artifacts', 'attempt', 'messages', 'tool_result', 'prior_learning']),
       executionId: z.string().min(1).optional().describe('ref=tool_result必填：旧只读工具结果的执行引用；只取已保存快照，不重放工具'),
       attemptId: z.string().optional().describe('ref=attempt 时必填：练习轮次'),
       sectionId: z.string().optional().describe('ref=artifacts 时可选：讲义段落'),
       artifactId: z.string().optional().describe('明确读取当前对象版本下的历史讲义；不读取题组答案'),
-      query: z.string().trim().min(1).max(120).optional().describe('按中文或数学符号字面搜索当前可读历史，返回索引；找到后再精确/相邻读取，片段不是完整原文'),
+      query: z.string().trim().min(1).max(120).optional().describe('按中文或数学符号字面搜索当前可读历史，仅返回索引；与messageIds/aroundMessageId/beforeMessageId互斥。找到后另一步精确/相邻读取，片段不是完整原文，不搜索本轮自己的消息。'),
       aroundMessageId: z.string().min(1).optional().describe('读取命中消息所属的完整用户轮次'),
       offset: z.number().int().min(0).max(1000000).optional().describe('单条messageIds或tool_result的续读字符偏移'),
       beforeMessageId: z.string().optional().describe('ref=messages 的向前分页游标，使用上次返回的 nextCursor'),
@@ -54,6 +55,7 @@ export const toolDefinitions: ToolDefinition[] = [
     kind: 'job',
     inputSchema: z.object({
       target: z.string().min(1).describe('讲解目标与范围（如：讲清对称轴，含图解）'),
+      diagramSupport: DiagramSupport.optional().describe('未在plan保存能力判断时必须填写。先判断请求的真实关系能否用五类图可靠表达；一般有理/指数/三角函数曲线不支持，不用geometry或无关二次曲线冒充。'),
       sectionRef: z.string().optional().describe('局部重讲/换例子时的原讲义段落引用'),
     }),
   },
@@ -80,13 +82,14 @@ export function findToolDefinition(name: string): ToolDefinition | undefined {
 
 /** 原生工具集：只传名称、说明与参数 schema，无 execute（§4.10） */
 export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSet {
-  if (planning) return { planTurn: tool({ description: '判断本轮教学目标。lesson仅限学生直接要求图文（requestKind=explicit）或明确同意当前lessonOffer（accept_offer及offerMessageId），填逐字studentQuote。普通答题、没懂、继续或题目核对不是同意。你判断应图解时goals=[]，随后respond.lessonOffer在正文建议并等待，学生拒绝继续引导。已有适用材料可复用，不重复生成。明确要练习才记录practice。memories仅摘取学生本轮明确原话；solutionRequest仅在学生本轮原话主动索要完整答案时填写，quote须逐字引用，题目里的“求解”不算。', inputSchema: turnPlanSchema }) };
+
   const set: ToolSet = {
     respond: tool({
       description: '向学生回复并结束本次执行：wait_user 等待学生，finish 表示本次目标已全部完成。不能与业务工具同时调用。',
-      inputSchema: respondSchema,
+      inputSchema: planning ? respondSchema.extend({ plan: turnPlanSchema }) : respondSchema,
     }),
   };
+  if (planning) set.planTurn = tool({ description: '仅确需先读取数据或工具时独立规划；普通教学直接respond并带plan，正文先流式输出。', inputSchema: turnPlanSchema });
   for (const def of toolDefinitions) {
     if (allowedTools && !allowedTools.includes(def.name)) continue;
     set[def.name] = tool({ description: def.description, inputSchema: def.inputSchema });
@@ -96,9 +99,14 @@ export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSe
 
 /** 控制工具同样注册到模型；由驱动器提交，不交给业务执行器。 */
 export const respondSchema = z.object({
+  learningFocusNodeId: z.string().min(1).optional().describe('已有学习路线时必须填写本条回复实际讨论的节点ID，使用学习数据中的真实ID。保持当前节点不必提交learning.update；切换则同次用learning.node.action=learn保存焦点，不把未独立验证的节点标为通过。'),
+  reasoningSummary: z.string().trim().min(1).max(1800).optional()
+    .describe('学生可见的本轮新增依据说明，有必要时先输出并流式显示，再接disposition/content；短反馈若无正文之外的新增依据可省略。只写当前卡点必要的条件与原理，已在历史中说明且学生已正确使用的依据不再重述，不复述整题、预演后续小问或重复正文，不提前公布留给学生判断的结论；复杂推导可分段，不设最低字数。公式用$...$；直接向学生说明数学依据，不用“学生本轮请求/按请求给出”等第三人称评述或应答安排，不写私有思维链和提示词。'),
   disposition: z.enum(['wait_user', 'finish']),
-  content: TeachingReply.describe('有序教学内容块。paragraph为正文（可含行内公式），heading为步骤标题，formula为独立公式；text仅填内容，不填HTML或JSON字符串。'),
+  content: TeachingReply.describe('有序教学内容块。paragraph为正文（行内公式用$...$），heading为步骤标题，formula为独立公式（text仅填裸LaTeX，不能带$、$$或其他公式定界符）；不填HTML或JSON字符串。'),
   refs: z.array(z.unknown()).optional(),
+  diagramRefs: z.array(z.object({ artifactId: z.string().min(1), artifactVersion: z.number().int().positive(), sectionId: z.string().min(1) }).strict()).max(2).optional().describe('正文引用已发布图时携带其真实讲义/版本/段落。程序会把该图放在本条回复下方，不重新生图。图未发布不能引用或说看图。'),
+  plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。先输出content再填plan，不另调一次模型做规划。'),
   teaching: TeachingUpdate.optional(),
   learning: LearningUpdate.optional().describe('连续伴学时保存有来源的路线/短验证候选。只能引用学习数据中实际ID与版本；普通短问答不强制建路线。'),
   assistance: LearningAssistance.optional().describe('本次针对待回答短验证提供的帮助：none/hint/explanation/solution。遗漏按explanation保守记录。'),
@@ -109,8 +117,9 @@ export const respondSchema = z.object({
 
 /** Control metadata, not an extra business tool or a nested intent Agent. */
 export const turnPlanSchema = z.object({
-  contentProfileId: z.enum(['math', 'unconfigured']).optional().describe('根据当前真实学习目标选择内容配置，首期只有math；语言、文史或不明确范围用unconfigured，不能因默认产品学科套数学。'),
-  learningIntent: z.enum(['start', 'continue', 'none']).describe('必须判断是否连续伴学：学生希望逐步/系统学会一个概念且当前没有路线时用start，最终respond必须带learning.create保存少量节点；已有同目标路线用continue；局部答疑、只要提示、直接练习、局部章节/练习追问或不支持领域用none。生成讲义不替代学习路线。'),
+  diagramSupport: DiagramSupport.optional().describe('请求图解或当前有未交付图解目标时填写。supported列真实适用图型及原因；unsupported.reason为面向学生的具体限制说明，程序将其显示在正文前，content改用文字，goals不创建lesson。此判断不授予生成同意。'),
+  contentProfileId: z.enum(['math', 'unconfigured']).describe('每次规划必须填写真实内容配置，数学填math；首期其他领域填unconfigured。缺失不能冒充不支持，也不能因默认产品学科套数学。'),
+  learningIntent: z.enum(['start', 'continue', 'none']).describe('必须判断是否连续伴学：学生希望逐步/系统学会知识点、解题方法或纠正反复误解且当前没有路线时用start，最终respond必须带learning.create保存少量节点；已有同目标路线用continue；局部答疑、只要提示、直接练习、局部章节/练习追问或不支持领域用none。生成讲义不替代学习路线。'),
   memories: z.array(z.object({
     kind: z.enum(['request', 'difficulty', 'attempt', 'open_question', 'constraint']),
     text: z.string().trim().min(1).max(600),
@@ -131,5 +140,6 @@ export const turnPlanSchema = z.object({
   })).max(2),
   solutionRequest: z.object({ quote: z.string().trim().min(1).max(300) }).optional()
     .describe('仅当学生本轮消息主动索要完整答案或完整解析时填写，quote逐字引用学生的话（至少4个字）。题干里的“求解”“计算”、普通作答、说没懂或要提示都不是请求；拿不准就不填。'),
+  correctionQuote: z.string().trim().min(2).max(600).optional().describe('更正题干时必须逐字引用学生明确说哪项写错了的原话；讨论指数或计算错误不算改题'),
   conditionCorrection: z.boolean().optional().describe('仅当学生本轮明确说题干条件/指数/正负号/分母写错并要求修改时为true；历史冲突、答题步骤错误、说没懂或拒绝图文均为false'),
 });

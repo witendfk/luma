@@ -16,7 +16,10 @@ test('示例中的空可选配置可用于启动，非法非空 URL 仍被拒绝
   assert.equal(parsed.COS_BUCKET, undefined);
   assert.equal(parsed.CONTEXT_INPUT_TOKENS, 300000);
   assert.equal(parsed.LONG_TASK_CONTEXT_INPUT_TOKENS, 1000000);
-  assert.equal(parsed.MAX_RUN_TOKENS, 1000000);
+  assert.equal(parsed.MAX_RUN_TOKENS, 0);
+  assert.equal(parsed.MODEL_CONTEXT_TOKENS, undefined);
+  assert.equal(parseEnv({ DATABASE_URL: database, MAX_RUN_TOKENS: 900000 }).MAX_RUN_TOKENS, 900000);
+  assert.equal(parseEnv({ DATABASE_URL: database, MODEL_CONTEXT_TOKENS: 64000 }).MODEL_CONTEXT_TOKENS, 64000);
   assert.throws(() => parseEnv({ DATABASE_URL: database, OPENAI_BASE_URL: 'not a url' }), /OPENAI_BASE_URL/);
 });
 

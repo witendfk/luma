@@ -49,8 +49,34 @@ export function graphicSvg(input: TeachingGraphic): string {
     const pointLabel = g.revealValues ? `(${number(vx)}, ${number(vy)})` : g.a > 0 ? '最低点' : '最高点';
     const labelY = Math.abs(cy - oy) < 42 ? cy - 22 : cy + 34;
     content += label(cx + 17, labelY, pointLabel, '#8c744f');
-    content += label(320, 454, g.a > 0 ? '沿曲线向下观察，哪里不能再低？' : '沿曲线向上观察，哪里不能再高？', '#7c8d6e', 'middle');
+    content += label(320, 454, g.interval ? '金色曲线是研究区间，两端点同样要考察' : g.a > 0 ? '观察曲线下降与上升的分界' : '观察曲线上升与下降的分界', '#7c8d6e', 'middle');
     if (g.revealValues) content += label(ox-12, cy+7, number(vy), '#9f8562', 'end') + label(cx, oy+28, number(vx), '#9f8562', 'middle');
+    if (g.interval) {
+      const interval = g.interval;
+      if (interval.min < b.xMin || interval.max > b.xMax) throw new Error('完整区间及两端点必须位于绘图视窗内');
+      let segment = '';
+      for (let i = 0; i <= 160; i++) { const x = interval.min + i / 160 * (interval.max - interval.min); segment += `${i ? 'L' : 'M'}${px(x)},${py(g.a*x*x+g.b*x+g.c)} `; }
+      content += `<path d="${segment}" clip-path="url(#plot)" fill="none" stroke="#a17b38" stroke-width="6"/>`;
+      for (const [index, x] of [interval.min, interval.max].entries()) {
+        const y = g.a*x*x+g.b*x+g.c;
+        if (y <= b.yMin || y >= b.yMax) throw new Error('区间两端点的纵坐标须在视窗内留白');
+        const closed = index === 0 ? interval.leftClosed : interval.rightClosed;
+        content += line(px(x), py(y), px(x), oy, '#b9a07c', 'dash');
+        content += `<circle cx="${px(x)}" cy="${py(y)}" r="8" fill="${closed ? '#a17b38' : '#faf9f4'}" stroke="#a17b38" stroke-width="3"/>`;
+        content += label(px(x) + (index ? -12 : 12), py(y)-16, `${index ? '右' : '左'}端点`, '#8c744f', index ? 'end' : 'start');
+        content += label(px(x), oy+30, `${xLabel}=${number(x)}`, '#8c744f', 'middle');
+      }
+    }
+  } else if (g.kind === 'square_area') {
+    if (g.aLabel === g.bLabel) throw new Error('面积分割两条边的变量名必须不同');
+    const x = 145, y = 75, side = 330, cut = side * g.aSize/(g.aSize+g.bSize);
+    const cell = (cx: number, cy: number, w: number, h: number, fill: string, name: string) =>
+      `<rect x="${cx}" y="${cy}" width="${w}" height="${h}" fill="${fill}" stroke="#879976" stroke-width="2"/>` + label(cx+w/2,cy+h/2+9,name,'#52694b','middle');
+    content += cell(x,y,cut,cut,'#e2ead5',`${g.aLabel}²`) + cell(x+cut,y,side-cut,cut,'#ecdcc0',`${g.aLabel}·${g.bLabel}`)
+      + cell(x,y+cut,cut,side-cut,'#ecdcc0',`${g.aLabel}·${g.bLabel}`) + cell(x+cut,y+cut,side-cut,side-cut,'#edf1e6',`${g.bLabel}²`);
+    content += label(x+cut/2,y-20,g.aLabel,'#52694b','middle') + label(x+cut+(side-cut)/2,y-20,g.bLabel,'#52694b','middle');
+    content += label(x-24,y+cut/2,g.aLabel,'#52694b','middle') + label(x-24,y+cut+(side-cut)/2,g.bLabel,'#52694b','middle');
+    content += label(320,454,'两块同色矩形，各贡献一份交叉乘积','#7c8d6e','middle');
   } else if (g.kind === 'mapping') {
     const outputs = [...new Set(g.pairs.map((p) => p.output))];
     const row = (i: number, count: number) => count === 1 ? 242 : 116 + i * 252 / (count - 1);

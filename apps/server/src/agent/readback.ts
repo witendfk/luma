@@ -1,7 +1,22 @@
 import type { TaskFrame } from './types';
+import { learningRelevance } from './learning-recall';
+
+/** A sourced general method is enough for continuation, never an exact historical quote or condition. */
+export function observePriorLearning(frame: TaskFrame, text: string, records: Array<{ sourceRouteId: string; goal: string; nodes?: Array<{ objective: string }> }>): void {
+  if (!frame.guidanceFirst || frame.conditionCorrection || frame.readback?.status !== 'pending') return;
+  if (!/(?:接着|继续|接续|沿用|根据|按照)/u.test(text) || !/(?:上次|之前)/u.test(text)
+    || /原话|第[一二三四五\d]+种|(?:条件|要求|例子|讲法|说过|讲过).{0,12}(?:什么|哪|是不是|是否)|(?:什么|哪).{0,8}(?:条件|要求|例子|讲法)/u.test(text)) return;
+  const related = records.filter((record) => learningRelevance(text, [record.goal, ...(record.nodes ?? []).map((n) => n.objective)].join(' ')) >= 2);
+  if (!related.length) return;
+  frame.readback.status = 'read';
+  frame.readback.sourceRouteIds = related.map((record) => record.sourceRouteId);
+}
 
 export function initialReadback(text: string, messageId: string): TaskFrame['readback'] {
-  return /(?:前面|之前|先前|早先|上次|刚才).{0,24}(方法|条件|要求|例子|讲法|说|讲|提到|讨论|改|没懂|不懂)|(?:按照|根据|延续).{0,8}(?:之前|前面|刚才)|第[一二三123]种方法/u.test(text)
+  // Reporting that a lesson was read is current evidence, not a request to recover
+  // a missing historical statement. Preserve any separate actual history question.
+  const reference = text.replace(/(?:刚才|之前|先前|上次)(?:已经|已|也)?(?:看过|看完|读过|读完|听过|听完)(?:了)?(?:这份|那份|该)?(?:讲解|讲义|解析|图解)(?:了)?/gu, '');
+  return /(?:前面|之前|先前|早先|上次|刚才).{0,24}(方法|条件|要求|例子|讲法|说|讲|提到|讨论|改|没懂|不懂)|(?:按照|根据|延续).{0,8}(?:之前|前面|刚才)|第[一二三123]种方法/u.test(reference)
     ? { reason: 'history_reference', status: 'pending', triggerMessageId: messageId, sourceMessageIds: [], candidateMessageIds: [], ranges: {} } : undefined;
 }
 
@@ -12,6 +27,7 @@ export function observeReadback(frame: TaskFrame, results: Array<{ toolName: str
     if (result.toolName !== 'readLearningContext') continue;
     const value = result.value as { ok?: boolean; mode?: string; hits?: Array<{id: string}>; messages?: Array<{id: string; offset?: number; text: string; complete?: boolean}> };
     if (!value.ok) continue;
+    if (value.mode === 'prior_learning' && Array.isArray((value as { records?: unknown[] }).records) && (value as unknown as { records: unknown[] }).records.length) { requirement.status = 'read'; continue; }
     if (value.mode === 'search') {
       requirement.candidateMessageIds = [...new Set([...requirement.candidateMessageIds, ...(value.hits ?? []).map((m) => m.id)])].slice(0, 30);
       continue;

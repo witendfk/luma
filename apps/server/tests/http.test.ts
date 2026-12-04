@@ -140,3 +140,13 @@ test('Prisma 里能确定由入参引起的错误转成 4xx，其余保持 500',
   assert.equal((await res.json()).error.code, ErrorCode.NOT_FOUND);
   assert.equal(lines.some((line) => / 404 NOT_FOUND \(P2025\)$/.test(String(line))), true);
 });
+
+
+test('无Content-Length的实际大JSON读取也受上限保护，不能先完整读完再校验', async () => {
+  const req = post(JSON.stringify({ text: 'x'.repeat(1024 * 1024) }), { 'content-type': 'application/json' });
+  assert.equal(req.headers.get('content-length'), null);
+  const res = await withRoute(req, async () => json(await req.json()));
+  assert.equal(res.status, 413);
+  const small = post('{"text":"继续"}');
+  assert.equal((await withRoute(small, async () => json(await small.json()))).status, 200);
+});

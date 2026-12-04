@@ -11,6 +11,24 @@ process.env.DATABASE_URL = 'postgresql://review:review@localhost:5432/review';
 
 type JobLink = { id: string; retryOfJobId: string | null };
 
+test('后台材料重试不创建等待运行、不取消当前教学或额外调用模型', async (t) => {
+  const job = { id: 'j0', conversationId: 'c', subjectId: 's', subjectRevisionId: 'r', runId: 'original', status: 'failed', type: 'lesson',
+    payload: { subjectText: '区间最值', delivery: 'background' }, error: { retryable: true }, retryOfJobId: null, draftCheckpoint: null };
+  replaceMethod(t, db.generationJob, 'findFirst', async () => job);
+  replaceMethod(t, db, '$transaction', async (callback: any) => callback({
+    $queryRaw: async () => [],
+    generationJob: { findUnique: async () => null, create: async ({ data }: any) => { assert.equal(data.runId, 'original'); return { id: 'retry' }; } },
+    subjectRevision: { findFirst: async () => ({ id: 'r', confirmedAt: new Date() }) },
+    agentRun: {
+      findFirst: async () => ({ id: 'other-running-turn' }),
+      findUnique: async () => ({ taskFrame: { goals: [], planned: true } }),
+      create: () => assert.fail('不应创建新教学运行'), update: () => assert.fail('不应取消当前教学'),
+    },
+  }));
+  replaceMethod(t, jobService, 'get', async (_user: string, id: string) => ({ id }) as any);
+  assert.equal((await jobService.retry('me', 'j0')).id, 'retry');
+});
+
 test('重试链沿 retryOfJobId 往回数，最多 5 层，到顶后拒绝再重试', async () => {
   assert.equal(MAX_RETRY_DEPTH, 5);
   // j0 是原任务，j1…j5 依次是上一次失败任务的重试

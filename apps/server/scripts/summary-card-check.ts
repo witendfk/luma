@@ -57,11 +57,23 @@ async function main() {
         blocks: [{ type: 'text', text: '你已正确解释变化率。' }], learningCompletion: completion,
       } } });
       assert.equal(await tx.generationJob.count({ where: { conversationId: convo.id } }), 0, '通过验证不自动创建手记任务');
+      const revisit = await turn('我想重新验证变化率', '横向增加3，纵向增加12，比值是多少并说明含义？');
+      const revisited = (await saveLearningUpdate(tx, { ...revisit.input, update: { action: 'update', routeId: route.id, expectedVersion: validated.version,
+        studentQuote: '重新验证', node: { id: completion.nodeId, action: 'revisit' },
+        check: { action: 'issue', nodeId: completion.nodeId, prompt: '横向增加3，纵向增加12，比值是多少并说明含义？', taskKind: 'explanation' } } }))!;
+      const answer2 = await turn('12/3=4，横向每增加1，纵向增加4。', '你已再次正确解释变化率。');
+      const secondCheck = revisited.nodes[0]!.check!.id;
+      const validated2 = (await saveLearningUpdate(tx, { ...answer2.input, update: { action: 'update', routeId: route.id, expectedVersion: revisited.version,
+        check: { action: 'evaluate', checkId: secondCheck, evaluation: 'pass', criteriaResults: [{ criterionId: 'ratio', evidenceType: 'reasoning', met: true,
+          quote: '横向每增加1，纵向增加4', feedback: '正确解释变化率' }] } } }))!;
+      assert.equal(validated2.nodes[0]!.status, 'checked');
+      assert.equal(await recordLearningCompletion(tx, { ...answer2.queueInput, checkId: secondCheck }), null, '再次巩固不重复撒花');
       const requested = await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id });
       assert.equal(requested.status, 'queued');
       const job = await tx.generationJob.findUniqueOrThrow({ where: { id: requested.jobId } });
       assert.equal((job.payload as any).trigger, 'verified_understanding');
-      assert.equal((job.payload as any).evidence.answerSnapshot, '6/2=3，横向每增加1，纵向增加3。');
+      assert.equal((job.payload as any).evidence.answerSnapshot, '12/3=4，横向每增加1，纵向增加4。');
+      assert.equal((job.payload as any).evidence.checkId, secondCheck, '入口使用最新有效通过证据，不再绑定旧失效验证');
       assert.equal((job.payload as any).confirmationMessageId, undefined);
       const requestedAgain = await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id });
       assert.equal(requestedAgain.jobId, requested.jobId, '重复点击复用原手记任务');
@@ -70,7 +82,7 @@ async function main() {
       await tx.subjectRevision.create({ data: { subjectId: subject.id, conversationId: convo.id, version: 2, type: 'knowledge', content: { text: '新范围' }, confirmedAt: new Date() } });
       assert.equal(await recordLearningCompletion(tx, { ...answer.queueInput, revisionId: 'other-revision', checkId }), null);
       assert.equal(await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id }).catch(() => null), null, 'old revision cannot trigger request');
-      console.log('PASS actual criteria validation → completion event → explicit hand-note request; self-report/foreign/revision rejected; duplicate request deduped');
+      console.log('PASS actual criteria validation → completion event → explicit hand-note request; self-report/foreign/revision rejected; duplicate request deduped; revisit → revalidated pass → original entry succeeds');
       throw rollback;
     }, { timeout: 20000 });
   } catch (error) { if (error !== rollback) throw error; }

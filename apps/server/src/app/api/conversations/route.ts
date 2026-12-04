@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     const { userId } = await requireUser(req);
     // 会话行只增不删：按用户限 30 次/分钟
     rateLimit(`conversations:${userId}`, { points: 30, windowMs: 60_000 });
-    const body = CreateConversationBody.parse(await req.json().catch(() => ({})));
+    const body = CreateConversationBody.parse(req.body ? await req.json() : {});
     return json(await conversationService.create(userId, body));
   });
 }

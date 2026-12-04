@@ -34,7 +34,7 @@ function buildView(attempt: LoadedAttempt, includeAnswers: boolean) {
         stem: ex.stem,
         topic: ex.topic,
         difficulty: ex.difficulty,
-        purpose: ex.purpose,
+        purpose: includeAnswers ? ex.purpose : '',
         ...(includeAnswers ? { answer: ex.answer, analysis: ex.analysis } : {}),
         myAnswer: answer
           ? {

@@ -15,6 +15,12 @@ const include = { nodes: { orderBy: { position: 'asc' as const }, include: {
 } } };
 type Route = Prisma.LearningRouteGetPayload<{ include: typeof include }>;
 export class LearningUpdateError extends Error {}
+export function assertReplyLearningFocus(route: { currentNodeId: string | null; nodes: Array<{ id: string }> } | null, nodeId?: string) {
+  if (!route?.currentNodeId) return;
+  if (!nodeId || !route.nodes.some((node) => node.id === nodeId) || nodeId !== route.currentNodeId) {
+    throw new LearningUpdateError('回复讨论的节点须与保存后的currentNodeId一致。保持当前节点请填learningFocusNodeId；切换时同次提交learning.node.action=learn，不把未验证节点判通过。');
+  }
+}
 function requireFact(condition: unknown, message: string): asserts condition {
   if (!condition) throw new LearningUpdateError(message);
 }
@@ -201,7 +207,7 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
     requireFact(route.contentProfileId === input.profile.id && route.contentProfileVersion === input.profile.version, '内容配置版本不匹配，不能继承已通过状态');
     requireFact(route.status !== 'ended', '已结束路线只读');
     requireFact(update.status || update.node || update.check, '没有提出有效的学习更新');
-    if (update.status || ['skip', 'revisit'].includes(update.node?.action ?? '')) requireFact(update.studentQuote && quoted(text, update.studentQuote), '暂停、恢复、结束、跳过或回访需要学生当前请求依据');
+    if ((update.status && update.status !== route.status) || ['skip', 'revisit'].includes(update.node?.action ?? '')) requireFact(update.studentQuote && quoted(text, update.studentQuote), '暂停、恢复、结束、跳过或回访需要学生当前请求依据');
     requireFact(route.status === 'active' || update.status === 'active' || (!update.node && !update.check), '路线已暂停，请先恢复');
     route = await focusNode(tx, route, route.currentNodeId);
     if (update.check?.action === 'evaluate') {

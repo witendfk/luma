@@ -3,12 +3,13 @@ import { ErrorCode, teachingReplyText, type TeachingReply } from '@luma/shared';
 import { generateText, stepCountIs, streamText, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
 import { env, hasModelCredentials } from './env';
 import { accountJobModel, type JobModelTrace } from './model-accounting';
-import { ApiError } from './errors';
-import { partialRespondText } from '../agent/respond-stream';
+import { ApiError, TemporaryModelError, isTemporaryModelFailure, modelQuotaFailure } from './errors';
+import { partialRespondSummary, partialRespondText } from '../agent/respond-stream';
 import { respondSchema, turnPlanSchema } from '../agent/tools';
-import { estimateTokens } from './token-budget';
+import { modelInputTokens, modelContextWindow, validateOutputReserve, assertContextWindow } from './model-context';
 import { ZodError, z } from 'zod';
-import { modelFetch } from './model-fetch';
+import { modelFetch, observeModelFetch, type ModelTransportObserver } from './model-fetch';
+import { publicTeachingSummary } from '../agent/public-summary';
 
 /**
  * 统一模型调用层（设计文档 §4.10 / §4.14）。
@@ -32,11 +33,24 @@ export interface ToolCall {
 
 export type RespondDisposition = 'wait_user' | 'finish';
 
+/** Offsets from adapter entry, in ms. They overlap; publicCallbackMs is accumulated await time. */
+export interface ModelStepTiming {
+  requestStartedMs?: number;
+  responseHeadersMs?: number;
+  firstByteMs?: number;
+  firstToolInputMs?: number;
+  reviewAcceptedMs?: number;
+  firstSummaryMs?: number;
+  firstTextMs?: number;
+  streamFinishedMs?: number;
+  publicCallbackMs?: number;
+}
+
 export type AgentStep =
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: import('zod').infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'issue'; code: string; retryable: boolean; message: string; usage?: TokenUsage };
+  | { kind: 'issue'; code: string; retryable: boolean; message: string; rejectedCalls?: ToolCall[]; usage?: TokenUsage };
 
 export interface NextStepOptions {
   /** 服务端模型依赖；测试可注入 SDK 模型替身，客户端不可指定。 */
@@ -45,32 +59,62 @@ export interface NextStepOptions {
   messages: ModelMessage[];
   tools: ToolSet;
   abortSignal?: AbortSignal;
+  /** Silence limit for streaming; the caller still supplies the absolute run/job deadline. */
+  idleTimeoutMs?: number;
   /** 无模型凭据时的脚本化决策（联调模式，由驱动器按状态生成） */
   mock?: AgentStep;
   /** 用途标记，进入调用记录 */
   purpose: string;
+  /** Server-owned diagnostics only; never include request/response bodies or private reasoning. */
+  timing?: ModelStepTiming;
   /** Server-controlled output allowance for one structured material call. */
   maxOutputTokens?: number;
+  /** Server-controlled window; independent of cumulative request accounting. */
+  contextWindowTokens?: number;
   cacheKey?: string;
+  /** Reply-only control utterances cannot select an unrelated business tool. */
+  forceRespond?: boolean;
+  /** A planned first response must not silently skip classification/permissions metadata. */
+  requirePlan?: boolean;
+  requireLearningFocus?: boolean;
+  /** First problem guidance must not append a second, unrequested task. */
+  allowInitialCheck?: boolean;
   onText?: (delta: string) => Promise<void>;
+  onThinkingSummary?: (delta: string) => Promise<void>;
   onReset?: () => Promise<void>;
+  /** Server-owned review header gate. Pending/rejected candidates never emit public content. */
+  respondGate?: (raw: string, final?: boolean) => { ok: boolean; pending?: boolean; message?: string };
 }
 
-export function getModel() {
+export function getModel(observer?: ModelTransportObserver) {
   const e = env();
   if (!hasModelCredentials()) {
     throw new ApiError(ErrorCode.INTERNAL, '模型未配置（OPENAI_API_KEY）', 500);
   }
   const openai = createOpenAI({
     apiKey: e.OPENAI_API_KEY,
-    fetch: modelFetch(e.LUMA_MODEL_PROXY_URL),
+    fetch: observer ? observeModelFetch(modelFetch(e.LUMA_MODEL_PROXY_URL), observer) : modelFetch(e.LUMA_MODEL_PROXY_URL),
     ...(e.OPENAI_BASE_URL ? { baseURL: e.OPENAI_BASE_URL } : {}),
   });
-  return openai(e.LUMA_MODEL_ID);
+  // GLM OpenAI-compatible endpoints expose /chat/completions, not OpenAI's
+  // newer /responses endpoint. The provider's default model factory selects
+  // Responses API, so explicitly use the Chat Completions adapter.
+  return openai.chat(e.LUMA_MODEL_ID);
 }
 
 /** 一次模型步骤：单步协议适配（§4.10），归一化为 respond / tool_calls / issue */
 export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
+  const timingStarted = performance.now();
+  function mark(key: Exclude<keyof ModelStepTiming, 'publicCallbackMs'>) {
+    if (opts.timing && opts.timing[key] === undefined) opts.timing[key] = Math.round(performance.now() - timingStarted);
+  }
+  async function publish(kind: 'firstSummaryMs' | 'firstTextMs', delta: string, callback?: (delta: string) => Promise<void>) {
+    if (!callback) return;
+    if (delta.trim()) mark(kind);
+    const started = performance.now();
+    try { await callback(delta); }
+    finally { if (opts.timing) opts.timing.publicCallbackMs = (opts.timing.publicCallbackMs ?? 0) + performance.now() - started; }
+  }
   if (!opts.model && env().LUMA_MOCK_AGENT) {
 
     // 联调脚本：由驱动器按运行状态给定的确定性步骤
@@ -79,63 +123,113 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   }
 
   if (!opts.model && !hasModelCredentials()) return { kind: 'issue', code: 'MODEL_NOT_CONFIGURED', retryable: false, message: '服务端尚未配置 GPT' };
-  let rawText = '', streamed = '', args = '', respondId: string | undefined;
-  let callsStarted = 0, disabled = false;
-  async function reset() { if (streamed) await opts.onReset?.(); streamed = ''; disabled = true; }
+  let rawText = '', streamed = '', streamedThinking = '', args = '', respondId: string | undefined;
+  let callsStarted = 0, disabled = false, gateFailure: string | undefined;
+  // Some compatible providers return the forced response object's JSON as text.
+  // Only the reply-only reviewer may use this representation; never infer a
+  // business tool from text. Both forms pass the same schema and review gate.
+  const textRespond = opts.purpose === 'math_review' && opts.forceRespond === true
+    && Object.keys(opts.tools ?? {}).length === 1 && Boolean(opts.tools?.respond) && Boolean(opts.respondGate);
+  async function reset() { if (streamed || streamedThinking) await opts.onReset?.(); streamed = ''; streamedThinking = ''; disabled = true; }
   async function issue(code: string, message: string, usage?: TokenUsage): Promise<AgentStep> {
     if (code.startsWith('PROTOCOL')) await reset(); return { kind: 'issue', code, message, usage, retryable: !['MODEL_NOT_CONFIGURED','MODEL_AUTH','MODEL_QUOTA','MODEL_POLICY'].includes(code) };
+  }
+  async function publishRespond(raw: string) {
+    if (disabled) return;
+    if (opts.respondGate) {
+      const gate = opts.respondGate(raw);
+      if (!gate.ok) { if (!gate.pending) { gateFailure = gate.message ?? '数学核验未通过'; disabled = true; } return; }
+      mark('reviewAcceptedMs');
+    }
+    const summary = partialRespondSummary(raw);
+    if (summary) {
+      const visible = publicTeachingSummary(summary.slice(0, 1800));
+      if (visible.length > streamedThinking.length && visible.startsWith(streamedThinking)) {
+        await publish('firstSummaryMs', visible.slice(streamedThinking.length), opts.onThinkingSummary); streamedThinking = visible;
+      }
+    }
+    const text = partialRespondText(raw);
+    if (text !== null && text.startsWith(streamed) && text.length > streamed.length) {
+      await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
+    }
   }
   function upstreamIssue(error: unknown): Promise<AgentStep> {
     const failure = error as { statusCode?: number; responseBody?: string; cause?: { code?: string } };
     let providerCode: string | undefined;
+    let parameterHints: string[] | undefined;
     try {
-      const value = JSON.parse(failure?.responseBody ?? '{}')?.error?.code;
+      const providerError = JSON.parse(failure?.responseBody ?? '{}')?.error;
+      const value = providerError?.code;
       if (typeof value === 'string' && /^[a-zA-Z_0-9-]{1,64}$/.test(value)) providerCode = value;
+      if (typeof providerError?.message === 'string') parameterHints = ['reasoning_effort', 'max_tokens', 'tool_stream', 'items', 'prefixItems', 'parameters', 'tools', 'thinking', 'tool_choice', 'required', 'oneOf', 'anyOf', 'additionalProperties']
+        .filter((key) => providerError.message.includes(key));
     } catch { /* Never print provider bodies, credentials or student content. */ }
     const status = failure?.statusCode;
     const cause = failure?.cause?.code;
-    console.warn('[model] step failed', { purpose: opts.purpose, status, providerCode,
+    console.warn('[model] step failed', { purpose: opts.purpose, status, providerCode, parameterHints,
       networkCode: typeof cause === 'string' && /^[A-Z_0-9]{1,64}$/.test(cause) ? cause : undefined });
+    const quota = modelQuotaFailure(error);
+    if (quota) return issue(quota.code, quota.message);
+    if (isTemporaryModelFailure(error)) return issue(`UPSTREAM_TEMPORARY_${status}`, '暂时没有完成这次回复，已有对话保留，可稍后重试');
     if (status === 401 || (status === 403 && !providerCode)) return issue('MODEL_AUTH', '模型服务拒绝访问，请检查服务端授权');
     if (status === 403) return issue('MODEL_POLICY', '模型服务拒绝了本次请求，原对话已保留');
     return issue(ErrorCode.MODEL_UNAVAILABLE, '模型连接中断，请重试');
   }
 
-  if (opts.maxOutputTokens !== undefined && (!Number.isInteger(opts.maxOutputTokens) || opts.maxOutputTokens < 1 || opts.maxOutputTokens > 16000)) throw new Error('模型输出预算无效');
+  const outputTokens = opts.maxOutputTokens ?? (opts.model ? 4096 : env().MODEL_OUTPUT_TOKENS);
+  validateOutputReserve(outputTokens, opts.model ? {} : env());
+  const window = opts.contextWindowTokens ?? (opts.model ? 300000 : modelContextWindow(['agent', 'math_review'].includes(opts.purpose) ? 'dialogue' : 'material'));
+  assertContextWindow(modelInputTokens(opts), outputTokens, window);
+  const idle = new AbortController();
+  const idleMs = opts.idleTimeoutMs ?? (opts.model ? 90000 : env().MODEL_REQUEST_MS);
+  let idleTimer: ReturnType<typeof setTimeout>;
+  const touchStream = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => idle.abort(new Error('MODEL_STREAM_IDLE')), idleMs);
+  };
+  touchStream();
+  const requestSignal = opts.abortSignal ? AbortSignal.any([opts.abortSignal, idle.signal]) : idle.signal;
   const result = streamText({
-    model: opts.model ?? getModel(),
+    model: opts.model ?? getModel(opts.timing ? {
+      requestStarted: () => mark('requestStartedMs'), responseHeaders: () => mark('responseHeadersMs'), firstByte: () => mark('firstByteMs'),
+    } : undefined),
     system: opts.system,
     messages: opts.messages,
     tools: opts.tools,
-    toolChoice: 'required',
+    toolChoice: opts.forceRespond ? { type: 'tool', toolName: 'respond' } : 'required',
     stopWhen: stepCountIs(1),
     maxRetries: 0,
     onError: () => { /* Upstream errors may contain headers; only sanitized issues leave this adapter. */ },
-    abortSignal: opts.abortSignal,
-    maxOutputTokens: opts.maxOutputTokens ?? (opts.model ? 4096 : env().MODEL_OUTPUT_TOKENS),
-    providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false, store: false, ...(opts.cacheKey ? { promptCacheKey: opts.cacheKey } : {}) } },
+    abortSignal: requestSignal,
+    maxOutputTokens: outputTokens,
+    providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false, store: false,
+      ...(['agent', 'math_review'].includes(opts.purpose) && env().LUMA_MODEL_REASONING_EFFORT ? { reasoningEffort: env().LUMA_MODEL_REASONING_EFFORT } : {}),
+      ...(opts.purpose === 'knowledge_note_design' ? { reasoningEffort: 'low' } : {}),
+      ...(opts.cacheKey ? { promptCacheKey: opts.cacheKey } : {}) } },
   });
 
   try {
     for await (const part of result.fullStream) {
-      opts.abortSignal?.throwIfAborted();
+      requestSignal.throwIfAborted();
+      // Provider keepalives and hidden reasoning must not extend a student-visible stall forever.
+      if ((part.type === 'tool-input-delta' && part.delta.trim()) || (part.type === 'text-delta' && part.text.trim()) || part.type === 'tool-call') touchStream();
       switch (part.type) {
         case 'tool-input-start':
+          if (textRespond && rawText.trim()) { await reset(); disabled = false; rawText = ''; }
           callsStarted++;
           if (callsStarted > 1) await reset();
           else if (part.toolName === 'respond') respondId = part.id;
           break;
         case 'tool-input-delta':
-          if (!disabled && part.id === respondId && opts.onText) {
+          if (part.delta.trim()) mark('firstToolInputMs');
+          if (!disabled && part.id === respondId && (opts.onText || opts.onThinkingSummary)) {
             args += part.delta;
-            const text = partialRespondText(args);
-            if (text !== null && text.startsWith(streamed) && text.length > streamed.length) {
-              await opts.onText(text.slice(streamed.length)); streamed = text;
-            }
+            await publishRespond(args);
           }
           break;
         case 'text-delta': {
           rawText += (part as { text?: string }).text ?? (part as { delta?: string }).delta ?? '';
+          if (textRespond && !callsStarted && /^\s*\{/.test(rawText)) await publishRespond(rawText);
           break;
         }
         case 'error':
@@ -146,6 +240,10 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     }
   } catch (err) {
     return upstreamIssue(err);
+  } finally {
+    clearTimeout(idleTimer!);
+    mark('streamFinishedMs');
+    if (opts.timing?.publicCallbackMs !== undefined) opts.timing.publicCallbackMs = Math.round(opts.timing.publicCallbackMs);
   }
 
   let usage: TokenUsage | undefined;
@@ -181,8 +279,16 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   }
 
   if (calls.length === 0) {
+    if (textRespond && !callsStarted) {
+      try {
+        const input: unknown = JSON.parse(rawText);
+        if (input && typeof input === 'object' && !Array.isArray(input)) calls = [{ toolCallId: 'review-text-response', toolName: 'respond', input }];
+      } catch { /* Incomplete/prose/wrapped JSON still fails closed below. */ }
+    }
+  }
+  if (calls.length === 0) {
     // 普通无工具最终文本 = 协议不合约（§4.11）
-    return issue('PROTOCOL_NO_TOOL', rawText.trim() ? '模型返回了普通文本；必须通过 respond 或业务工具结束本步' : '模型未返回任何工具调用', usage);
+    return issue('PROTOCOL_NO_TOOL', rawText.trim() ? `模型返回了普通文本；必须通过 respond 或业务工具结束本步（首字符类型=${/^[\s]*[{[]/.test(rawText) ? 'json_like' : 'prose'}，工具调用起始数=${callsStarted}）` : `模型未返回任何工具调用（工具调用起始数=${callsStarted}）`, usage);
   }
 
   const respondCalls = calls.filter((c) => c.toolName === 'respond');
@@ -191,15 +297,41 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     return issue('PROTOCOL_MIXED', 'respond 不能与其他工具在同一步调用', usage);
   }
   if (respondCalls.length === 1) {
-    const parsed = respondSchema.safeParse(respondCalls[0]!.input);
+    const base = opts.requirePlan ? respondSchema.extend({ plan: turnPlanSchema }) : respondSchema;
+    const schema = opts.requireLearningFocus ? base.extend({ learningFocusNodeId: z.string().min(1) }) : base;
+    const parsed = schema.safeParse(respondCalls[0]!.input);
     if (!parsed.success) {
-      return issue('PROTOCOL_RESPOND', 'respond 参数不完整或正文为空', usage);
+      const issues = parsed.error.issues.slice(0, 8).map((entry) => ({ path: entry.path.join('.'), code: entry.code, message: entry.message }));
+      console.warn('[model] invalid respond', { purpose: opts.purpose, issues });
+      const failure = await issue('PROTOCOL_RESPOND', `respond参数校验失败：${JSON.stringify(issues)}`, usage);
+      return { ...failure as Extract<AgentStep, { kind: 'issue' }>, rejectedCalls: respondCalls };
+    }
+    if (opts.respondGate) {
+      const gate = opts.respondGate(JSON.stringify(respondCalls[0]!.input), true);
+      if (gateFailure || !gate.ok) {
+        const failure = await issue('PROTOCOL_MATH_REVIEW', gateFailure ?? gate.message ?? '数学核验未通过', usage);
+        return { ...failure as Extract<AgentStep, { kind: 'issue' }>, rejectedCalls: respondCalls };
+      }
+      mark('reviewAcceptedMs');
     }
     const input = parsed.data;
+    if (opts.allowInitialCheck === false && input.learning?.action === 'create') delete input.learning.initialCheck;
+    if (input.reasoningSummary) input.reasoningSummary = publicTeachingSummary(input.reasoningSummary, true).trim() || undefined;
+    // A saved check is the single source of its displayed wording. Do not ask the model
+    // to duplicate a long mathematical question byte-for-byte across two JSON fields.
+    const check = input.learning?.action === 'create' ? input.learning.initialCheck
+      : input.learning?.followupCheck ?? (input.learning?.check?.action === 'issue' ? input.learning.check : undefined);
+    if (check && !teachingReplyText(input.content).includes(check.prompt)) input.content.push({ type: 'paragraph', text: check.prompt });
     const text = teachingReplyText(input.content);
-    if (streamed && text !== streamed) await reset();
+    if (!disabled && input.reasoningSummary?.startsWith(streamedThinking) && input.reasoningSummary.length > streamedThinking.length) {
+      await publish('firstSummaryMs', input.reasoningSummary.slice(streamedThinking.length), opts.onThinkingSummary);
+      streamedThinking = input.reasoningSummary;
+    }
+    if (!disabled && opts.onText && text.startsWith(streamed) && text.length > streamed.length) {
+      await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
+    } else if (streamed && text !== streamed) await reset();
     if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
-    return { kind: 'respond', disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    return { kind: 'respond', learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');
@@ -223,6 +355,7 @@ interface JsonOptions<T> {
   trace?: JobModelTrace;
   images?: Uint8Array[];
   maxOutputTokens?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'max';
   formatCorrections?: 0 | 1;
   /** Shared allowance for structural and quality repair within one material task. */
   repairBudget?: { remaining: number };
@@ -255,15 +388,17 @@ export async function generateJson<T>(opts: JsonOptions<T>): Promise<T> {
 
 async function generateJsonAttempt<T>(opts: JsonOptions<T>): Promise<T> {
   const started = Date.now(); let usage: TokenUsage | undefined, error: string | undefined;
-  const inputTokens = estimateTokens({ system: opts.system, prompt: opts.prompt }) + 512 + (opts.images?.length ?? 0) * 4096;
+  const inputTokens = modelInputTokens(opts);
   const outputTokens = opts.maxOutputTokens ?? env().MODEL_OUTPUT_TOKENS;
-  if (!Number.isInteger(outputTokens) || outputTokens < 1 || outputTokens > 16000) throw new Error('材料输出预算无效');
-  if (inputTokens + outputTokens > env().LONG_TASK_CONTEXT_INPUT_TOKENS) throw new ApiError(ErrorCode.INVALID_FORMAT, '生成材料超出上下文预算，请缩小范围', 400);
+  validateOutputReserve(outputTokens, env());
+  assertContextWindow(inputTokens, outputTokens, modelContextWindow('material'));
   const callId = opts.trace ? await accountJobModel(opts.trace, opts.purpose, { inputTokens, outputTokens }) : undefined;
   try {
     const result = await generateText({ model: opts.model ?? getModel(), system: opts.system,
       ...(opts.images?.length ? { messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: opts.prompt }, ...opts.images.map((image) => ({ type: 'image' as const, image }))] }] } : { prompt: opts.prompt }), maxRetries: 0,
-      providerOptions: { openai: { store: false } }, maxOutputTokens: outputTokens,
+      providerOptions: { openai: { store: false,
+        ...((opts.reasoningEffort ?? env().LUMA_MATERIAL_REASONING_EFFORT ?? env().LUMA_MODEL_REASONING_EFFORT)
+          ? { reasoningEffort: opts.reasoningEffort ?? env().LUMA_MATERIAL_REASONING_EFFORT ?? env().LUMA_MODEL_REASONING_EFFORT } : {}) } }, maxOutputTokens: outputTokens,
       abortSignal: AbortSignal.any([opts.abortSignal ?? AbortSignal.timeout(env().JOB_TOTAL_MS), AbortSignal.timeout(env().MODEL_REQUEST_MS)]) });
     usage = modelUsage(result.usage);
     // Never publish even valid-looking JSON when the provider reports truncation.
@@ -286,6 +421,9 @@ async function generateJsonAttempt<T>(opts: JsonOptions<T>): Promise<T> {
   } catch (err) {
     error ??= 'MODEL_UNAVAILABLE';
     if (err instanceof ApiError) throw err;
+    const quota = modelQuotaFailure(err);
+    if (quota) { error = quota.code; throw quota; }
+    if (isTemporaryModelFailure(err)) throw new TemporaryModelError();
     throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '模型调用失败，请检查网络或服务端模型配置后重试', 502, true);
   } finally {
     if (opts.trace && callId) await accountJobModel(opts.trace, opts.purpose, { callId, durationMs: Date.now() - started, usage, error });
@@ -306,9 +444,8 @@ export class IncompleteSummaryError extends ApiError {
 
 /** Compression is a visible, accounted model request, not an invisible SDK retry. */
 export async function summarizeContext(opts: { model?: LanguageModel; system: string; prompt: string; maxOutputTokens: number; abortSignal: AbortSignal; cacheKey: string }) {
-  if (estimateTokens(opts.system + opts.prompt) + opts.maxOutputTokens + 512 > env().CONTEXT_INPUT_TOKENS) {
-    throw new ApiError(ErrorCode.INVALID_FORMAT, '摘要请求超过上下文窗口，旧消息未被删除', 400);
-  }
+  validateOutputReserve(opts.maxOutputTokens, env());
+  assertContextWindow(modelInputTokens(opts), opts.maxOutputTokens, modelContextWindow());
   try {
     const result = await generateText({ model: opts.model ?? getModel(), system: opts.system, prompt: opts.prompt,
       maxRetries: 0, maxOutputTokens: opts.maxOutputTokens, abortSignal: opts.abortSignal,
@@ -317,6 +454,8 @@ export async function summarizeContext(opts: { model?: LanguageModel; system: st
     return { raw: result.text, usage: modelUsage(result.usage) };
   } catch (error) {
     if (error instanceof IncompleteSummaryError) throw error;
+    const quota = modelQuotaFailure(error);
+    if (quota) throw quota;
     throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '长对话摘要生成失败，原对话已保留，可重试', 502, true);
   }
 }

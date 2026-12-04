@@ -64,7 +64,52 @@ export function toApiError(err: unknown): ApiError {
 export function publicRunError<T>(error: T): T {
   if (!error || typeof error !== 'object') return error;
   const value = error as { code?: string; message?: string };
-  return value.code?.startsWith('PROTOCOL')
-    ? { ...error, message: '这次教学状态没有保存成功，请点击“重新生成这次回复”再试。' }
-    : error;
+  const message = studentFailureMessage(value.code, value.message);
+  return { ...error, message };
+}
+
+export function studentFailureMessage(code?: string, message?: string): string {
+  if (code === 'MODEL_QUOTA') return quotaStudentMessage(message);
+  if (code === 'MATH_REVIEW') return '这次回复暂时没有完成，题目和作答都已保留；可以重新生成这次回复，或继续提问。';
+  if (code?.startsWith('PROTOCOL')) return '这次回复没有整理完整，已有对话已保留；可以继续提问，或点击重新生成。';
+  if (code === 'LIMIT' && !/模型|服务端|复核|配置|协议|执行进程/.test(message ?? '')) return message || '本轮已停止';
+  if (/^(MODEL|IMAGE|NO_PROGRESS|RUN_INTERRUPTED|GENERATION_INTERRUPTED|INTERNAL)/.test(code ?? '') || /模型|服务端|复核|配置|协议|执行进程/.test(message ?? '')) {
+    return '这次内容暂时没有完成，已有对话已保留；可以继续提问，或稍后点击重试。';
+  }
+  return message || '这次内容暂时没有完成，已有记录已保留。';
+}
+
+/** Only known quota codes classify a durable refusal. Provider text never passes through. */
+export function modelQuotaFailure(error: unknown): ApiError | null {
+  const failure = error as { statusCode?: number; responseBody?: string };
+  if (![402, 429].includes(failure?.statusCode ?? 0)) return null;
+  let code = '', message = '';
+  try { const body = JSON.parse(failure.responseBody ?? '{}')?.error; code = String(body?.code ?? ''); message = typeof body?.message === 'string' ? body.message : ''; } catch { return null; }
+  if (!/^(?:1113|1308|1309|1310|insufficient_quota|quota_exceeded|usage_limit_reached|credit_balance_too_low|insufficient_balance)$/i.test(code)) return null;
+  // Accept only an explicit calendar time, not arbitrary upstream prose/URLs/IDs.
+  const reset = /(?:将在|将于|重置时间[：:]?|reset(?:s)?(?: at)?[：:]?)\s*[`「]?\s*(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*(?:Z|UTC|[+-]\d{2}:\d{2}|北京时间))?)/iu.exec(message)?.[1];
+  const resetText = reset ? `预计恢复时间：${reset}。` : '';
+  const reason = code === '1309' ? '当前服务订阅已到期，暂时无法生成新内容。'
+    : code === '1113' || /balance|credit/i.test(code) ? '当前可用额度不足，暂时无法生成新内容。' : '当前可用额度已用完，暂时无法生成新内容。';
+  return new ApiError(ErrorCode.MODEL_QUOTA, `${reason}${resetText}题目、作答和已有内容都已保留，可以继续查看；请在额度恢复后再试。`, 429, false);
+}
+
+function quotaStudentMessage(message?: string): string {
+  const reason = message?.startsWith('当前服务订阅已到期') ? '当前服务订阅已到期，暂时无法生成新内容。'
+    : message?.startsWith('当前可用额度不足') ? '当前可用额度不足，暂时无法生成新内容。' : '当前可用额度已用完，暂时无法生成新内容。';
+  const reset = /预计恢复时间：(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*(?:Z|UTC|[+-]\d{2}:\d{2}|北京时间))?)。/u.exec(message ?? '')?.[1];
+  return `${reason}${reset ? `预计恢复时间：${reset}。` : ''}题目、作答和已有内容都已保留，可以继续查看；请在额度恢复后再试。`;
+}
+
+/** A definite temporary upstream response; a timeout/unknown result is deliberately NOT in this class. */
+export class TemporaryModelError extends ApiError {
+  constructor() { super(ErrorCode.MODEL_UNAVAILABLE, '这次内容暂时没有完成，已有对话已保留。', 502, true); }
+}
+export function isTemporaryModelFailure(error: unknown): boolean {
+  if (modelQuotaFailure(error)) return false;
+  const value = error as { statusCode?: number; responseBody?: string };
+  if (![429, 502, 504].includes(value?.statusCode ?? 0)) return false;
+  let code = '';
+  try { code = String(JSON.parse(value.responseBody ?? '{}')?.error?.code ?? ''); } catch { /* classification only */ }
+  return !/quota|credit|balance|model_not_found|no_channel|auth|permission/i.test(code);
 }

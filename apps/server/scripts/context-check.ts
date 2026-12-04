@@ -7,7 +7,8 @@ process.env.LUMA_DEV_FAKE_LOGIN = 'false';
 // Exercise the boundary economically; never alter the user's configuration or existing conversations.
 const live = process.argv.includes('--live');
 process.env.LUMA_MOCK_AGENT = live ? 'false' : 'true';
-process.env.CONTEXT_INPUT_TOKENS = '18000';
+process.env.CONTEXT_INPUT_TOKENS = '32000';
+process.env.MODEL_OUTPUT_TOKENS = '4096';
 process.env.CONTEXT_SUMMARY_TOKENS = '1400';
 
 async function main() {
@@ -112,7 +113,7 @@ async function main() {
     assert.equal(await db.contextSummary.count({ where: { subjectRevisionId: updated.subject!.id } }), 0);
     const revisedPolicy = await buildPolicy({ conversationId: convo.id, subjectId });
     assert.equal((await readHistoricalToolResult({ userId: user.id, conversationId: convo.id, policy: revisedPolicy }, readExecution.id) as any).code, 'NOT_FOUND');
-    console.log(JSON.stringify({ pass: true, model: live ? 'real GPT' : 'mock', threshold: '80%', testWindow: 18000,
+    console.log(JSON.stringify({ pass: true, model: live ? 'real GPT' : 'mock', threshold: '80%', testWindow: Number(process.env.CONTEXT_INPUT_TOKENS),
       summaryVersion: summary.version, coveredMessages: summary.coveredMessages, nextTurnReused: true, sourceReadback: true,
       coverageAudit: true, recentThreeProtected: true, toolSnapshotReadback: true, noWriteReplay: !live, retiredQuoteAndLegacyCursor: !live,
       inputTokens: (run.policySnapshot as any)?.estimatedInputTokens,

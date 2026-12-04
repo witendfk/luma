@@ -2,7 +2,7 @@
 import type { Diagram } from '@luma/shared';
 import StudyText from '@/components/StudyText.vue';
 import { previewAttachment } from '@/utils/attachments';
-const props = defineProps<{ diagram: Diagram }>();
+const props = defineProps<{ diagram: Diagram; compact?: boolean }>();
 function preview() {
   if (props.diagram.figure) previewAttachment([{ id: 'teaching-figure', path: props.diagram.figure, name: props.diagram.title }], 0);
 }
@@ -18,7 +18,7 @@ const formulaText = (text: string) => text.includes('$') ? text : '$$' + text + 
       <view class="diagram-caption"><StudyText v-if="diagram.graphic?.caption" :text="diagram.graphic.caption" /><text class="preview-hint">轻触图片放大</text></view>
     </view>
     <text v-else-if="diagram.figureError" class="diagram-caption">{{ diagram.figureError }}</text>
-    <view v-for="(step, index) in diagram.steps" :key="index" class="diagram-step">
+    <view v-for="(step, index) in compact ? [] : diagram.steps" :key="index" class="diagram-step">
       <view class="step-marker"><text>{{ String(index + 1).padStart(2, '0') }}</text><view v-if="index < diagram.steps.length - 1" class="step-line" /></view>
       <view class="step-content">
         <text class="step-label">{{ step.label }}</text>
@@ -26,7 +26,7 @@ const formulaText = (text: string) => text.includes('$') ? text : '$$' + text + 
         <StudyText v-if="step.formula" :text="formulaText(step.formula)" />
       </view>
     </view>
-    <view v-if="diagram.takeaway" class="diagram-takeaway"><text class="takeaway-mark">↳</text><StudyText :text="diagram.takeaway" /></view>
+    <view v-if="diagram.takeaway && !compact" class="diagram-takeaway"><text class="takeaway-mark">↳</text><StudyText :text="diagram.takeaway" /></view>
   </view>
 </template>
 

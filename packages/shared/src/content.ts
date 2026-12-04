@@ -24,7 +24,11 @@ const bounds = z.object({ xMin: coordinate, xMax: coordinate, yMin: coordinate, 
 export const TeachingGraphic = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('quadratic'), a: z.number().finite().min(-1000).max(1000).refine((n) => Math.abs(n) >= .001), b: coordinate, c: coordinate,
     bounds, caption: z.string().min(1).max(300), revealValues: z.boolean().default(false),
-    xLabel: z.string().trim().min(1).max(12).optional(), yLabel: z.string().trim().min(1).max(12).optional() }),
+    xLabel: z.string().trim().min(1).max(12).optional(), yLabel: z.string().trim().min(1).max(12).optional(),
+    interval: z.object({ min: coordinate, max: coordinate, leftClosed: z.boolean(), rightClosed: z.boolean() }).refine((v) => v.min < v.max, '区间左端必须小于右端').optional() }),
+  z.object({ kind: z.literal('square_area'), caption: z.string().trim().min(1).max(300),
+    aLabel: z.string().regex(/^[a-zA-Z]$/).default('a'), bLabel: z.string().regex(/^[a-zA-Z]$/).default('b'),
+    aSize: z.number().min(1).max(5).default(2), bSize: z.number().min(1).max(5).default(1) }).strict(),
   z.object({ kind: z.literal('geometry'), caption: z.string().min(1).max(300),
     points: z.array(z.object({ x: coordinate, y: coordinate, label: z.string().min(1).max(24) })).min(2).max(8),
     edges: z.array(z.tuple([z.number().int().min(0).max(7), z.number().int().min(0).max(7)])).min(1).max(16),
@@ -83,7 +87,7 @@ export type Diagram = z.infer<typeof Diagram>;
 
 export const Lesson = z.object({
   title: z.string().trim().min(1).max(160),
-  sections: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,50}$/), heading: z.string().min(1).max(160), body: z.string().min(1).max(5000) })).min(3).max(6),
+  sections: z.array(z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,50}$/), heading: z.string().min(1).max(160), body: z.string().min(1).max(5000) })).min(2).max(6),
   // A lesson may need several views, but one diagram per section keeps mobile reading order clear.
   diagrams: z.array(z.object({ sectionId: z.string(), content: Diagram })).min(1).max(3),
 }).superRefine((value, ctx) => {

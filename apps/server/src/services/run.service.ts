@@ -66,10 +66,16 @@ export const runService = {
       if (input.expectedRevision !== undefined && input.expectedRevision !== subject?.version) throw revisionConflict();
       if (!subject && input.text?.trim()) {
         subject = await tx.subjectRevision.create({
-          data: { conversationId, subjectId: object.id, version: 1, type: 'question', content: { text: input.text.trim() }, tags: [] },
+          data: { conversationId, subjectId: object.id, version: 1, type: 'question', content: { text: input.text.trim(), inputSource: 'text' }, tags: [], confirmedAt: new Date() },
         });
-        await tx.learningProgress.update({ where: { subjectId: object.id }, data: { subjectRevisionId: subject.id, stage: 'clarifying', version: { increment: 1 } } });
+        await tx.learningProgress.update({ where: { subjectId: object.id }, data: { subjectRevisionId: subject.id, stage: 'guiding', version: { increment: 1 } } });
         await tx.conversation.updateMany({ where: { id: conversationId, title: '新对话' }, data: { title: createConversationTitle(input.text) } });
+      }
+      // Existing typed objects also start directly; recognized photos remain explicitly reviewed.
+      const sourceContent = subject?.content as { attachmentIds?: string[] } | null;
+      if (subject && !subject.confirmedAt && !subject.originAttachmentId && !sourceContent?.attachmentIds?.length) {
+        subject = await tx.subjectRevision.update({ where: { id: subject.id }, data: { confirmedAt: new Date() } });
+        await tx.learningProgress.update({ where: { subjectId: object.id }, data: { stage: 'guiding', version: { increment: 1 } } });
       }
       if (input.action === 'generate_summary_card') throw invalidFormat('请从知识点通过后的完成反馈选择生成手记');
       if (subject) await validateFocus(tx, userId, conversationId, subject.id, input);
@@ -133,10 +139,11 @@ export const runService = {
 
       const sourceFrame = taskFrameFrom(source?.taskFrame);
       const taskFrame: TaskFrame = source ? { ...sourceFrame, goals: selectTeachingGoals(sourceFrame, []).map(({ failure, startedJobId, ...goal }) => goal), historyCount: history.length } : {
+        backgroundMaterials: true,
         guidanceFirst: Boolean(subject?.confirmedAt && (!previousTurn || previousTurn.startedAt < subject.confirmedAt)),
         lessonOffer: latestReply && !interveningInput ? readLessonOffer(latestReply.id, latestReply.content, focus) : undefined,
         readback: input.artifactId || input.attemptId ? undefined : initialReadback(input.text ?? '', userMessage.id),
-        planned: !subject?.confirmedAt || (Boolean(input.action) && previousProfile.success && previousProfile.data.id === 'math'),
+        planned: !subject?.confirmedAt || (Boolean(input.action) && input.action !== 'generate_lesson' && previousProfile.success && previousProfile.data.id === 'math'),
         contentProfile: subject?.confirmedAt && input.action && previousProfile.success && previousProfile.data.id === 'math' ? previousProfile.data : undefined,
         solutionRequested: input.action === 'show_solution',
         historyCount: history.length,

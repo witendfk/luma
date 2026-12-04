@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+export const KNOWLEDGE_NOTE_ENGINE = 'knowledge-note-visual-v2';
+export function summaryCardImageReady(card: { imageKey?: unknown; reviewed?: unknown; engine?: unknown; validation?: unknown } | null | undefined): boolean {
+  return typeof card?.imageKey === 'string' && card.imageKey.length > 0 && (card.reviewed === true ||
+    (card.validation === 'local' && [KNOWLEDGE_NOTE_ENGINE, 'knowledge-note-minimal-v1'].includes(String(card.engine))));
+}
+
 export const SummarySource = z.object({
   revisionId: z.string().min(1),
   subjectText: z.string().min(1),

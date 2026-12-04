@@ -1,4 +1,7 @@
 import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import type { LanguageModel } from 'ai';
+import type { JobModelTrace } from '../lib/model-accounting';
 import { ErrorCode } from '@luma/shared';
 import { db } from '../lib/db';
 import { env, hasModelCredentials } from '../lib/env';
@@ -11,31 +14,65 @@ import { JobLeaseLostError, publishArtifact, touchJob, type JobLease } from './s
 
 /**
  * 题组任务（设计文档 §8.2 / §8.4）：
- * 出题 → 独立复算复核（一次质量修复首期以可重试失败落地）→ publishArtifact 事务内发布题组与题目。
+ * 出题 → 独立复算复核 → 共用一次格式/质量修复额度 → 再复核 → 事务内发布。
  * 作答阶段答案不下发由接口投影保证（§8.2）；发布前核验来源版本未被替换。
  */
 
-interface PracticeStructure {
-  exercises: Array<{
-    order: number;
-    stem: string;
-    topic: string;
-    difficulty: string;
-    purpose: string;
-    answer: string;
-    analysis: string;
-  }>;
+const Practice = z.object({ exercises: z.array(z.object({
+  order: z.number().int().positive().optional(), stem: z.string().trim().min(1).max(4000),
+  topic: z.string().trim().min(1).max(200).default('综合'),
+  difficulty: z.enum(['basic', 'variant', 'transfer']).default('basic'),
+  purpose: z.string().trim().min(1).max(400).default('巩固练习'),
+  answer: z.string().trim().min(1).max(4000), analysis: z.string().trim().min(1).max(8000),
+})).min(2).max(3) });
+export type PracticeStructure = z.infer<typeof Practice>;
+interface PracticeInput {
+  subjectText?: string; tags?: string[]; count?: number; difficulty?: string;
+  evidence?: unknown; practiceLesson?: unknown;
 }
 
-function parsePractice(raw: string): PracticeStructure {
-  const data = extractJson(raw) as PracticeStructure;
-  if (!data || !Array.isArray(data.exercises) || data.exercises.length < 2 || data.exercises.length > 3) {
-    throw new Error('题组数量必须是 2-3 道');
+/** Production orchestration; SDK injection is server-only for isolated tests. */
+export async function generateReviewedPractice(payload: PracticeInput, opts: {
+  system: string; reviewSystem: string; signal: AbortSignal; trace?: JobModelTrace; model?: LanguageModel;
+  onStage: (stage: string, detail?: { practice?: PracticeStructure; issues?: string[] }) => Promise<void>;
+}): Promise<PracticeStructure> {
+  const repairBudget = { remaining: 1 };
+  const count = payload.count ?? 2;
+  const context = [
+    `学习对象：\n${payload.subjectText ?? ''}`,
+    `教学依据（版本固定的数据，错误尝试不当作结论）：${JSON.stringify(payload.evidence ?? null)}`,
+    ...(payload.practiceLesson ? [`来源讲义范围（只取知识范围，不照抄原题）：${JSON.stringify(payload.practiceLesson)}`] : []),
+    `知识点标签：${(payload.tags ?? []).join('、') || '无'}`,
+    `生成${count}道题${payload.difficulty ? `，难度侧重${payload.difficulty}` : ''}。`,
+  ].join('\n');
+  const format = '输出JSON：{"exercises":[{"order":1,"stem":"…","topic":"…","difficulty":"basic|variant|transfer","purpose":"…","answer":"…","analysis":"…"}]}。公式用LaTeX，条件完整、可解，答案与解析一致。';
+  const parse = (raw: string) => {
+    const value = Practice.parse(extractJson(raw));
+    if (value.exercises.length !== count) throw new z.ZodError([{ code: 'custom', path: ['exercises'], message: `题数必须为${count}` }]);
+    return { exercises: value.exercises.map((ex, i) => ({ ...ex, order: i + 1 })) };
+  };
+  const shared = { model: opts.model, trace: opts.trace, abortSignal: opts.signal, repairBudget,
+    maxOutputTokens: env().PRACTICE_OUTPUT_TOKENS ?? env().MODEL_OUTPUT_TOKENS };
+  let practice = await generateJson({ ...shared, system: opts.system, purpose: 'practice',
+    prompt: `${context}\n${format}`, parse, formatCorrections: 1,
+    onFormatError: async (issues) => opts.onStage('修正题组格式', { issues }) });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    opts.signal.throwIfAborted();
+    await opts.onStage(attempt ? '再次复算复核' : '复算复核', { practice });
+    const review = await generateJson({ ...shared, system: opts.reviewSystem, purpose: 'practice_review',
+      prompt: `${context}\n独立复算每题，检查条件完整可解、题干答案解析一致及训练范围。\n题组：${JSON.stringify(practice)}\n输出{"pass":boolean,"issues":string[]}；每个问题注明题号、具体错误与最小修复建议。`,
+      parse: parseReview });
+    if (review.pass && !review.issues.length) return practice;
+    const issues = review.issues.length ? review.issues : ['复核没有确认通过；重新独立求解并检查各题条件、答案及解析。'];
+    await opts.onStage('记录题组问题', { practice, issues });
+    if (attempt || repairBudget.remaining <= 0) throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '这组练习暂时未能完成，已有学习记录保留；可以从原卡重试。', 502, true);
+    repairBudget.remaining--;
+    opts.signal.throwIfAborted();
+    await opts.onStage('修正题组', { practice, issues });
+    practice = await generateJson({ ...shared, system: opts.system, purpose: 'practice_repair',
+      prompt: `${context}\n待修复题组（不是正确答案）：${JSON.stringify(practice)}\n独立复核问题清单：${JSON.stringify(issues)}\n仅修复这些实质问题，保留原训练范围与题数，重新求解受影响题并同步修改答案和解析。必须返回完整修订题组。\n${format}`, parse });
   }
-  for (const [i, ex] of data.exercises.entries()) {
-    if (!ex.stem || !ex.answer || !ex.analysis) throw new Error(`第 ${i + 1} 题缺少题干/答案/解析`);
-  }
-  return data;
+  throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '这组练习暂未完成，可以从原卡重试。', 502, true);
 }
 
 export async function practiceTask(lease: JobLease): Promise<void> {
@@ -70,43 +107,20 @@ export async function practiceTask(lease: JobLease): Promise<void> {
         })),
       };
     } else {
-      practice = await generateJson<PracticeStructure>({
+      const diagnostics: Array<{ stage: string; issues: string[] }> = [];
+      practice = await generateReviewedPractice(payload, {
         trace: { jobId: lease.jobId, workerId: lease.workerId },
-        purpose: 'practice',
-        abortSignal: AbortSignal.timeout(Math.max(1, (job.deadlineAt?.getTime() ?? Date.now() + env().JOB_TOTAL_MS) - Date.now())),
+        signal: AbortSignal.timeout(Math.max(1, (job.deadlineAt?.getTime() ?? Date.now() + env().JOB_TOTAL_MS) - Date.now())),
         system: await loadTeachingTaskPrompt('practice', profile),
-        prompt: [
-          `学习对象：\n${payload.subjectText ?? ''}`,
-          `教学依据（版本固定的数据；错误尝试不当成结论）：${JSON.stringify(payload.evidence ?? null)}`,
-          ...(payload.practiceLesson ? [`来源讲义（只取其教学范围设计新题，不照抄原题）：${JSON.stringify(payload.practiceLesson)}`] : []),
-          `知识点标签：${(payload.tags ?? []).join('、') || '无'}`,
-          `生成 ${payload.count ?? 2} 道题${payload.difficulty ? `，难度侧重 ${payload.difficulty}` : ''}。`,
-          '输出 JSON：{"exercises":[{"order","stem","topic","difficulty","purpose","answer","analysis"}]}；公式一律 LaTeX；严格在已确认范围内出题。',
-        ].join('\n'),
-        parse: parsePractice,
+        reviewSystem: await loadTeachingReviewPrompt(profile, 'practice'),
+        onStage: async (stage, detail) => {
+          await touchJob(lease, stage);
+          if (detail?.issues) diagnostics.push({ stage, issues: detail.issues });
+          const saved = await db.generationJob.updateMany({ where: { id: lease.jobId, status: 'running', leasedBy: lease.workerId, leasedUntil: { gt: new Date() } },
+            data: { draftCheckpoint: { stage, ...(detail?.practice ? { practice: detail.practice } : {}), diagnostics } as unknown as Prisma.InputJsonValue } });
+          if (saved.count !== 1) throw new JobLeaseLostError();
+        },
       });
-    }
-
-    await touchJob(lease, '复算复核');
-    if (!env().LUMA_MOCK_AGENT && hasModelCredentials()) {
-      const review = await generateJson<{ pass: boolean }>({
-        trace: { jobId: lease.jobId, workerId: lease.workerId },
-        purpose: 'practice_review',
-        abortSignal: AbortSignal.timeout(Math.max(1, (job.deadlineAt?.getTime() ?? Date.now() + env().JOB_TOTAL_MS) - Date.now())),
-        system: await loadTeachingReviewPrompt(profile, 'practice'),
-        prompt: [
-          '独立复核以下题组：每题条件完整可解，题干、参考答案与解析一致，不超出学生已确认范围。',
-          `学习对象：\n${payload.subjectText ?? ''}`,
-          `教学依据：${JSON.stringify(payload.evidence ?? null)}`,
-          ...(payload.practiceLesson ? [`来源讲义范围：${JSON.stringify(payload.practiceLesson)}`] : []),
-          `题组：${JSON.stringify(practice)}`,
-          '输出 {"pass": boolean, "issues": string[]}。',
-        ].join('\n'),
-        parse: parseReview,
-      });
-      if (!review.pass) {
-        throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '题组复核未通过，可重试', 502, true);
-      }
     }
 
     const artifactId = await publishArtifact(

@@ -40,7 +40,8 @@ export async function accountJobModel(trace: JobModelTrace, purpose: string,
     let callId: string;
     if (!('callId' in request)) {
       const parent = job.runId ? await tx.agentRun.findUnique({ where: { id: job.runId } }) : null;
-      const detachedSummary = job.type === 'summary_card' && (job.payload as { trigger?: string } | null)?.trigger === 'verified_understanding';
+      const detachedSummary = (job.type === 'summary_card' && (job.payload as { trigger?: string } | null)?.trigger === 'verified_understanding') ||
+        ((job.type === 'lesson' || job.type === 'exercise_set') && (job.payload as { delivery?: string } | null)?.delivery === 'background');
       const parentAllowed = detachedSummary ? ['running', 'waiting_job', 'completed', 'waiting_user'] : ['running', 'waiting_job'];
       if ((parent && !parentAllowed.includes(parent.status)) || (!detachedSummary && parent?.deadlineAt && parent.deadlineAt <= new Date()) ||
         (current.deadlineAt && current.deadlineAt <= new Date())) throw new Error('本轮或任务已停止或超时');

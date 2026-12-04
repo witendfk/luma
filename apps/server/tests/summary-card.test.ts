@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { imageProviderFailure, imageApiStyle, decodeImageData, imageFromResponse, generateCompatibleImage } from '../src/lib/image-transport';
-import { SummarySource } from '../src/jobs/summary-card-contract';
+import { SummarySource, summaryCardImageReady } from '../src/jobs/summary-card-contract';
 import { KnowledgeNote } from '../src/jobs/knowledge-note-contract';
 import { intervalNote } from './fixtures/knowledge-note';
 import { projectMaterialTasks } from '../src/services/material-tasks';
@@ -49,6 +49,36 @@ test('手记须有真实教学来源，构图不能退回纯文字卡', () => {
   assert.equal(KnowledgeNote.safeParse(intervalNote).success, true);
 });
 
+test('新旧手记版本在材料与图片读取链路同时可用，未验证版本仍拒绝', async () => {
+  const artifact: any = { id:'a',type:'summary_card',version:1,publishStatus:'published',conversationId:'c',subjectRevisionId:'r',
+    subjectRevision:{subjectId:'s'},content:{summaryCard:{imageKey:'private.png',engine:'knowledge-note-visual-v2',validation:'local',reviewed:false}} };
+  const readModule = (relative: string, boundaries: Record<string, unknown>) => {
+    const filename = path.resolve(__dirname, relative), actual = createRequire(filename), output: any = {};
+    const code = ts.transpileModule(fs.readFileSync(filename,'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+    vm.runInNewContext(code, { exports:output, Buffer, Response, Uint8Array, require:(name:string) => boundaries[name] ?? actual(name) }, {filename});
+    return output;
+  };
+  const service = readModule('../src/services/artifact.service.ts', {
+    '../lib/db':{db:{artifact:{findFirst:async ({where}:any) => {assert.equal(where.conversation.userId,'u');return artifact;}}}},
+  }).artifactService;
+  const route = readModule('../src/app/api/artifacts/[id]/images/[index]/route.ts', {
+    '../../../../../../lib/db':{db:{artifact:{findFirst:async ({where}:any) => {assert.equal(where.conversation.userId,'u');assert.equal(where.publishStatus,'published');return artifact;}}}},
+    '../../../../../../lib/http':{withRoute:async (_:unknown,fn:()=>unknown)=>fn(),requireUser:async ()=>({userId:'u'})},
+    '../../../../../../storage/lesson-images':{readLessonImage:async(key:string)=>{assert.equal(key,'private.png');return Buffer.from([1,2,3]);}},
+  });
+  for (const engine of ['knowledge-note-minimal-v1','knowledge-note-visual-v2']) {
+    artifact.content.summaryCard.engine=engine;
+    const projected=await service.get('u','a'); assert.equal(projected.imagePath,'/api/artifacts/a/images/0');
+    assert.equal(projected.content.summaryCard.imageKey,undefined);
+    const image=await route.GET(new Request('http://localhost/api/artifacts/a/images/0'),{params:Promise.resolve({id:'a',index:'0'})});
+    assert.equal(image.status,200); assert.equal(image.headers.get('Content-Type'),'image/png');
+    assert.deepEqual([...new Uint8Array(await image.arrayBuffer())],[1,2,3]);
+  }
+  for(const card of [{engine:'unknown',validation:'local',imageKey:'x'},{engine:'knowledge-note-visual-v2',imageKey:'x'},{engine:'knowledge-note-visual-v2',validation:'local'}]) assert.equal(summaryCardImageReady(card),false);
+  artifact.content.summaryCard.engine='unknown'; await assert.rejects(service.get('u','a'),/尚未准备好/);
+  await assert.rejects(route.GET(new Request('http://localhost/x'),{params:Promise.resolve({id:'a',index:'0'})}),/教学图片/);
+});
+
 test('完成事件不携带任务，手记必须由学生显式点击后创建', () => {
   const completion = LearningCompletedEvent.parse({ type: 'learning.completed', id: 'summary:u:r:n', runId: 'run', subjectRevisionId: 'r', routeId: 'route', nodeId: 'node', objective: '理解变化率', routeCompleted: false });
   assert.equal(completion.jobId, undefined);
@@ -63,31 +93,32 @@ test('总结材料卡保持原位、失败重试只保留最新状态，未发�
 });
 
 /** Exercise the actual task with model/storage/publish boundaries isolated. No provider or local worker is involved. */
-function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true) {
+function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true, candidate?: unknown) {
   const filename = path.resolve(__dirname, '../src/jobs/summary-card.task.ts'), realRequire = createRequire(filename), exports: any = {};
   const note = KnowledgeNote.parse(intervalNote);
-  const events: string[] = [], writes: any[] = [];
+  const events: string[] = [], writes: any[] = [], prompts: string[] = [];
   const source = { revisionId: 'r', subjectText: '等差数列', messages: [{ id: 'm', text: 'a5经历4次+d' }] };
   const job = { id: 'j', conversationId: 'c', subjectRevisionId: 'r', payload: { source, sourceHash: 'hash', trigger: 'verified_understanding', completion: { routeId: 'route', nodeId: 'node', evaluationId: 'evaluation' }, contentProfile: { id: 'math', version: '1' } }, draftCheckpoint: initialCheckpoint };
   const sourceCode = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(sourceCode, { exports, AbortSignal, Date, require: (name: string) => {
     if (name === '../lib/db') return { db: { generationJob: { findUniqueOrThrow: async () => job, updateMany: async ({ data }: any) => { writes.push(data.draftCheckpoint); return { count: 1 }; } }, learningCheckEvaluation: { findFirst: async () => validEvidence ? ({ id: 'evaluation' }) : null }, subjectRevision: { findFirst: async () => ({ id: 'r' }) } } };
     if (name === '../lib/env') return { env: () => ({ JOB_TOTAL_MS: 300000, MODEL_REQUEST_MS: 90000, LONG_TASK_CONTEXT_INPUT_TOKENS: 1000000 }) };
-    if (name === '../lib/model') return { nativeTool: (value: any) => value, nextAgentStep: async (input: any) => { events.push(input.purpose); assert.equal(input.maxOutputTokens, 10000); return { kind: 'tool_calls', calls: [{ toolCallId: 'c', toolName: 'submitKnowledgeNote', input: note }], usage: { inputTokens: 100, outputTokens: 100 } }; } };
+    if (name === '../lib/model-context') return { ...realRequire(name), modelContextWindow: () => 1000000 };
+    if (name === '../lib/model') return { nativeTool: (value: any) => value, nextAgentStep: async (input: any) => { events.push(input.purpose); prompts.push(input.messages[0].content); assert.equal(input.maxOutputTokens, 10000); return { kind: 'tool_calls', calls: [{ toolCallId: 'c', toolName: 'submitKnowledgeNote', input: candidate ?? note }], usage: { inputTokens: 100, outputTokens: 100 } }; } };
     if (name === '../lib/model-accounting') return { accountJobModel: async () => 'call' };
     if (name === '../lib/model-image') throw new Error('手记不得调用专用生图模型');
-    if (name === '../lib/knowledge-note-render') return { renderKnowledgeNote: async () => { events.push('render'); if (!renderPass) throw new Error('空间不足'); return { png: new Uint8Array([1]) }; } };
+    if (name === '../lib/knowledge-note-render') return { KNOWLEDGE_NOTE_RENDER_VERSION: 2, renderKnowledgeNote: async () => { events.push('render'); if (!renderPass) throw new Error('空间不足'); return { png: new Uint8Array([1]) }; } };
     if (name === '../storage/lesson-images') return { saveLessonImage: async () => 'private.png', readLessonImage: async () => new Uint8Array([1]) };
     if (name === './shared') return { touchJob: async () => {}, publishArtifact: async (_: any, type: string, data: any) => { events.push('publish'); writes.push({ type, data }); }, JobLeaseLostError: class extends Error {} };
     return realRequire(name);
   } }, { filename });
-  return { run: () => exports.summaryCardTask({ jobId: 'j', workerId: 'w' }), events, writes, note };
+  return { run: () => exports.summaryCardTask({ jobId: 'j', workerId: 'w' }), events, writes, note, prompts };
 }
 test('最小手记只请求一次教学模型构图、本地绘制并发布；没有图片模型、复核或自动修正', async () => {
   const pass = taskHarness(true); await pass.run();
   assert.deepEqual(pass.events, ['knowledge_note_design', 'render', 'publish']);
   const card = pass.writes.at(-1).data.summaryCard;
-  assert.equal(card.engine, 'knowledge-note-minimal-v1');
+  assert.equal(card.engine, 'knowledge-note-visual-v2');
   assert.equal(card.validation, 'local'); assert.equal(card.reviewed, false);
   const fail = taskHarness(false); await assert.rejects(fail.run(), /排版未完成/);
   assert.deepEqual(fail.events, ['knowledge_note_design', 'render']);
@@ -96,12 +127,38 @@ test('最小手记只请求一次教学模型构图、本地绘制并发布；�
   assert.deepEqual(resume.events, ['publish'], '已绘制成功的检查点恢复不重复调用模型');
   const legacy = taskHarness(true, { brief: { title: '旧总结' }, imageKey: 'old.png' }); await legacy.run();
   assert.deepEqual(legacy.events, ['knowledge_note_design', 'render', 'publish']);
+  const candidate = taskHarness(true, { engine: 'knowledge-note-visual-v2', candidate: pass.note, diagnostics: [{ message: '旧版本误拒绝数学比较符' }] });
+  await candidate.run();
+  assert.deepEqual(candidate.events, ['render', 'publish'], '校验规则修复后，合法旧候选只本地重绘，不再调用模型');
+});
+
+test('显式重试带排版诊断修正，不反复绘制同一份失败布局；渲染器升级只本地复验一次', async () => {
+  const previous = { engine: 'knowledge-note-visual-v2', candidate: intervalNote, renderVersion: 2,
+    diagnostics: [{ path: 'render', message: '手记标注空间不足：顶点标签' }] };
+  const same = taskHarness(true, previous); await same.run();
+  assert.deepEqual(same.events, ['knowledge_note_design', 'render', 'publish']);
+  assert.match(same.prompts[0]!, /顶点标签/);
+  const updated = taskHarness(true, { ...previous, renderVersion: 1 }); await updated.run();
+  assert.deepEqual(updated.events, ['render', 'publish']);
+  const legacy = taskHarness(true, { ...previous, engine: 'knowledge-note-minimal-v1' }); await legacy.run();
+  assert.deepEqual(legacy.events, ['knowledge_note_design', 'render', 'publish']);
+  assert.match(legacy.prompts[0]!, /graphic语义图元/);
 });
 
 test('没有真实通过证据时，总结任务不得调用整理、生图或发布', async () => {
   const invalid = taskHarness(true, undefined, false);
   await assert.rejects(invalid.run(), /作答验证来源/);
   assert.deepEqual(invalid.events, []);
+});
+
+test('失败构图保留内部候选及字段诊断，不发布或自动反复调用模型', async () => {
+  const invalid = taskHarness(true, undefined, true, { ...intervalNote, width: 400 });
+  await assert.rejects(invalid.run(), /构图未完成/);
+  assert.deepEqual(invalid.events, ['knowledge_note_design']);
+  const checkpoint = invalid.writes.at(-1);
+  assert.equal(checkpoint.candidate.width, 400);
+  assert.ok(checkpoint.diagnostics.some((entry: any) => entry.path === 'width'));
+  assert.equal(checkpoint.note, undefined);
 });
 
 test('自动总结在主对话结束后仍可预留预算；普通材料不能越过终态，取消或任务超时仍拒绝', async () => {

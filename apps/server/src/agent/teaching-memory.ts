@@ -58,9 +58,16 @@ export async function evidencePack(input: { userId: string; conversationId: stri
   const revision = input.policy.subjectRevisionId ? await tx.subjectRevision.findFirst({ where: { id: input.policy.subjectRevisionId,
     subjectId: input.policy.subjectId, conversationId: input.conversationId, conversation: { userId: input.userId } } }) : null;
   if (!revision) return null;
-  // Newest first keeps the bounded read from dropping what is currently relevant; the pack is presented oldest first again.
-  const all = (await tx.teachingMemory.findMany({ where: { subjectRevisionId: revision.id, status: { in: ['candidate', 'active', 'conflicted'] } },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1000 })).reverse();
+  const visibleWhere = { subjectRevisionId: revision.id,
+    ...(input.policy.allowSolution ? {} : { containsSolution: false }),
+    OR: [{ scopeKey: memoryScopeKey(input.policy.focus) },
+      { scopeKey: memoryScopeKey({}), ...(input.policy.focus.attemptId ? { kind: 'request' } : {}) }] };
+  // Select the permitted scope BEFORE limiting; conflicts are protected independently of ordinary notes.
+  const conflicts = await tx.teachingMemory.findMany({ where: { ...visibleWhere, status: 'conflicted' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  const ordinary = await tx.teachingMemory.findMany({ where: { ...visibleWhere, status: { in: ['candidate', 'active'] } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1000 });
+  const all = [...new Map([...conflicts, ...ordinary].map((n) => [n.id, n])).values()]
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
   const items = all.filter((note) => memoryVisible(note, input.policy)).map((note) => ({ id: note.id, version: note.version, kind: note.kind,
     text: note.text, status: note.status, sourceKind: note.sourceKind, evidence: note.evidence, scope: note.scope,
     containsSolution: note.containsSolution, verificationRef: note.verificationRef }));

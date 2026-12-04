@@ -11,7 +11,7 @@ const job = { id: 'j', type: 'lesson', runId: 'r', subjectRevisionId: 'v1', stat
 const artifact = { id: 'a', type: 'lesson', publishStatus: 'published', content: { lesson: { title: '斜率为什么表示变化快慢', sections: [{ heading: '横向一步与纵向变化', body: 'PRIVATE_BODY' }] } } };
 
 test('规划拒绝自主图解，学生明确请求须保留原话，同意建议须有来源', () => {
-  const plan = { learningIntent: 'none', memories: [], goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '请用图解释', target: '斜率' }], solutionRequested: false };
+  const plan = { contentProfileId: 'math', learningIntent: 'none', memories: [], goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '请用图解释', target: '斜率' }], solutionRequested: false };
   assert.equal(turnPlanSchema.parse(plan).goals[0]?.source, 'student_request');
   for (const goal of [
     { type: 'lesson', source: 'teaching_decision', reason: '需要图解' },

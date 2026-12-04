@@ -26,3 +26,51 @@ test('真实渲染整张手记含线稿、箭头、数学公式、宽窄组合�
   note.panels[0]!.elements.push({kind:'text',x:30,y:70,w:40,h:24,text:'不能裁掉这段知识',size:28,color:'ink',bold:false});
   await assert.rejects(renderKnowledgeNote(note),/空间不足/);
 });
+
+test('数学比较符可作纯文字，真实HTML仍拒绝，绘图层按XML转义', async () => {
+  const note = KnowledgeNote.parse(intervalNote);
+  note.panels[0]!.elements.push({ kind: 'text', x: 40, y: 690, w: 500, h: 45, text: '5² > 1²；1 < 5', size: 24, color: 'ink', bold: false });
+  const rendered = await renderKnowledgeNote(note);
+  assert.ok(rendered.svg.includes('5² &gt; 1²；1 &lt; 5'));
+  (note.panels[0]!.elements.at(-1) as any).text = '<script>bad</script>';
+  assert.equal(KnowledgeNote.safeParse(note).success, false);
+});
+
+test('手记折线点使用兼容的同质数组JSON schema，仍严格校验二坐标与范围', async () => {
+  const { zodSchema } = await import('ai');
+  const schema = zodSchema(KnowledgeNote.innerType()).jsonSchema;
+  const raw = JSON.stringify(schema);
+  assert.equal(raw.includes('"items":['), false);
+  const { NoteElement } = await import('../src/jobs/knowledge-note-contract');
+  assert.equal(NoteElement.safeParse({ kind: 'stroke', points: [[20, 70], [100, 100]] }).success, true);
+  for (const point of [[1], [1, 2, 3], [-1, 100], [1, 2001]]) assert.equal(NoteElement.safeParse({ kind: 'stroke', points: [point, [100, 100]] }).success, false);
+});
+
+test('可辨识的小端点标记允许8像素以上，文字最小框与边界校验不放宽', async () => {
+  const { NoteElement } = await import('../src/jobs/knowledge-note-contract');
+  assert.equal(NoteElement.safeParse({ kind: 'shape', shape: 'ellipse', x: 30, y: 100, w: 14, h: 14 }).success, true);
+  assert.equal(NoteElement.safeParse({ kind: 'shape', shape: 'ellipse', x: 30, y: 100, w: 4, h: 4 }).success, false);
+  assert.equal(NoteElement.safeParse({ kind: 'text', text: '端点', x: 30, y: 100, w: 14, h: 14 }).success, false);
+});
+
+test('按实际字体测量混合标注，不为单行标签附加尾部行距；真溢出仍拒绝', async () => {
+  const note = KnowledgeNote.parse(intervalNote);
+  for (const [text, w, h, size] of [['f(−1)=6 最大值',260,36,26],['顶点(2,−3) 最小值',200,34,24],['x=−2',70,30,24]] as const)
+    note.panels[0]!.elements.push({kind:'text',x:40,y:80,w,h,text,size,color:'ink',bold:false});
+  const rendered = await renderKnowledgeNote(note);
+  assert.ok(rendered.png.length > 20000);
+  note.panels[0]!.elements.push({kind:'text',x:40,y:80,w:40,h:24,text:'真正超出的长标注不能裁掉',size:24,color:'ink',bold:false});
+  await assert.rejects(renderKnowledgeNote(note), /空间不足/);
+});
+
+test('手记复用数学语义绘图，曲线和闭区间端点由程序计算，过小图拒绝', async () => {
+  const note = KnowledgeNote.parse(intervalNote), panel = note.panels[0]!;
+  panel.elements = [{ kind:'graphic', x:20,y:120,w:640,h:470,
+    graphic:{kind:'quadratic',a:1,b:-4,c:1,bounds:{xMin:-2,xMax:4,yMin:-4,yMax:8},
+      interval:{min:-1,max:3,leftClosed:true,rightClosed:true},revealValues:true,caption:'比较端点到对称轴距离'} },
+    {kind:'text',x:40,y:70,w:400,h:40,text:'比较两端点到对称轴的距离',size:24,color:'ink',bold:false},
+    {kind:'text',x:40,y:650,w:400,h:40,text:'闭区间两端点均包含在内',size:24,color:'ink',bold:false}];
+  const rendered = await renderKnowledgeNote(note); assert.ok(rendered.png.length > 20000);
+  (panel.elements[0] as Extract<typeof panel.elements[number],{kind:'graphic'}>).w = 300;
+  await assert.rejects(renderKnowledgeNote(note), /区域过小/);
+});

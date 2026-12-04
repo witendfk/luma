@@ -28,21 +28,93 @@ export function partialRespondText(raw: string): string | null {
   const take = (char: string) => { ws(); return raw[i++] === char; };
   const str = () => { ws(); const value = stringAt(raw, i); if (value) i = value.end; return value; };
   if (!take('{')) return null;
-  const key = str(); if (!key?.complete || key.value !== 'disposition' || !take(':')) return null;
-  const disposition = str();
-  if (!disposition?.complete || !['finish', 'wait_user'].includes(disposition.value) || !take(',')) return null;
-  const content = str(); if (!content?.complete || content.value !== 'content' || !take(':') || !take('[')) return null;
+  // JSON object key order is not guaranteed by the provider. Skip only complete top-level
+  // values; never search a nested plan/ref string for a fake content field.
+  for (;;) {
+    const key = str(); if (!key?.complete || !take(':')) return null;
+    if (key.value === 'content') { if (!take('[')) return null; break; }
+    ws(); const start = i; let depth = 0;
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      if (ch === '"') { const value = stringAt(raw, i); if (!value?.complete) return null; i = value.end; continue; }
+      if ((ch === ',' || ch === '}') && depth === 0) break;
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') depth--;
+      if (depth < 0) return null;
+      i++;
+    }
+    if (depth || i === raw.length) return null;
+    try { const value = JSON.parse(raw.slice(start, i));
+      if (key.value === 'disposition' && !['finish', 'wait_user'].includes(value)) return null;
+    } catch { return null; }
+    if (!take(',')) return null;
+  }
   const parts: string[] = [];
   for (;;) {
     ws(); if (raw[i] === ']') return parts.join('\n\n');
     if (!take('{')) return parts.length ? parts.join('\n\n') : null;
-    const typeKey = str(); if (!typeKey?.complete || typeKey.value !== 'type' || !take(':')) return parts.join('\n\n');
-    const type = str(); if (!type?.complete || !['paragraph', 'heading', 'formula'].includes(type.value) || !take(',')) return parts.join('\n\n');
-    const textKey = str(); if (!textKey?.complete || textKey.value !== 'text' || !take(':')) return parts.join('\n\n');
-    const text = str(); if (!text) return parts.join('\n\n');
-    parts.push(type.value === 'formula' ? `$$${text.value}${text.complete ? '$$' : ''}` : type.value === 'heading' ? `### ${text.value}` : text.value);
-    if (!text.complete || !take('}')) return parts.join('\n\n');
+    let type: string | undefined, text: ReturnType<typeof stringAt> | undefined;
+    const blockText = () => !text ? '' : type === 'formula' ? `$$${text.value}${text.complete ? '$$' : ''}` : type === 'heading' ? `### ${text.value}` : text.value;
+    const visible = () => {
+      if (!type || !text) return parts.join('\n\n');
+      return [...parts, blockText()].join('\n\n');
+    };
+    // Either key order is legal JSON. For text-first blocks wait for their actual
+    // whitelisted type, then emit that block immediately instead of waiting for
+    // the whole respond call. Type-first text still streams character by character.
+    for (;;) {
+      const key = str(); if (!key?.complete || !take(':')) return visible();
+      if (key.value === 'type' && type === undefined) {
+        const value = str();
+        if (!value?.complete) return parts.join('\n\n');
+        if (!['paragraph', 'heading', 'formula'].includes(value.value)) return parts.join('\n\n');
+        type = value.value;
+      } else if (key.value === 'text' && text === undefined) {
+        text = str(); if (!text?.complete) return visible();
+      } else return parts.join('\n\n');
+      ws();
+      if (raw[i] === '}') { i++; break; }
+      if (raw[i] !== ',') return visible();
+      i++;
+    }
+    if (!type || !text) return parts.join('\n\n');
+    parts.push(blockText());
     ws(); if (raw[i] !== ',') return parts.join('\n\n');
     i++;
+  }
+}
+
+/** Only the top-level public summary is visible, regardless of JSON key order. */
+export function partialRespondSummary(raw: string): string | null {
+  let i = 0;
+  const ws = () => { while (i < raw.length && /\s/.test(raw[i]!)) i++; };
+  const take = (char: string) => { ws(); return raw[i++] === char; };
+  if (!take('{')) return null;
+  for (;;) {
+    ws();
+    const key = stringAt(raw, i);
+    if (!key?.complete) return null;
+    i = key.end;
+    if (!take(':')) return null;
+    ws();
+    if (key.value === 'reasoningSummary') return stringAt(raw, i)?.value ?? null;
+    const start = i;
+    let depth = 0;
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      if (ch === '"') {
+        const value = stringAt(raw, i);
+        if (!value?.complete) return null;
+        i = value.end; continue;
+      }
+      if ((ch === ',' || ch === '}') && depth === 0) break;
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') depth--;
+      if (depth < 0) return null;
+      i++;
+    }
+    if (depth || i === raw.length) return null;
+    try { JSON.parse(raw.slice(start, i)); } catch { return null; }
+    if (!take(',')) return null;
   }
 }

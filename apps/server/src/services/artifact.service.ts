@@ -2,6 +2,7 @@ import { db } from '../lib/db';
 import { invalidFormat, notFound } from '../lib/errors';
 import { Diagram } from '@luma/shared';
 import { presentDiagram } from '../lib/teaching-graphic';
+import { summaryCardImageReady } from '../jobs/summary-card-contract';
 
 /**
  * 成果材料读取（FR-05 / FR-06 / 设计文档 §8.2）。
@@ -17,7 +18,7 @@ export const artifactService = {
 
     if (artifact.type === 'summary_card') {
       const card = (artifact.content as { summaryCard?: Record<string, unknown> }).summaryCard;
-      if (artifact.publishStatus !== 'published' || !card?.imageKey || !(card.reviewed === true || (card.engine === 'knowledge-note-minimal-v1' && card.validation === 'local'))) throw invalidFormat('知识手记尚未准备好');
+      if (artifact.publishStatus !== 'published' || !card || !summaryCardImageReady(card)) throw invalidFormat('知识手记尚未准备好');
       const { imageKey: _key, sourceHash: _hash, confirmationMessageId: _confirmation, reviewed: _reviewed, validation: _validation, note: _note, ...content } = card;
       return { id: artifact.id, type: 'summary_card', version: artifact.version, publishStatus: artifact.publishStatus,
         conversationId: artifact.conversationId, subjectId: artifact.subjectRevision.subjectId, subjectRevisionId: artifact.subjectRevisionId,
@@ -79,7 +80,7 @@ export const artifactService = {
           stem: ex.stem,
           topic: ex.topic,
           difficulty: ex.difficulty,
-          purpose: ex.purpose,
+          purpose: includeAnswers ? ex.purpose : '',
           ...(includeAnswers && (activeAttempt!.exerciseIds as string[]).includes(ex.id) ? { answer: ex.answer, analysis: ex.analysis } : {}),
         })),
         createdAt: artifact.createdAt,

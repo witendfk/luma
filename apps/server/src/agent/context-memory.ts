@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import { extractJson, summarizeContext, IncompleteSummaryError, type ModelMessage, type ToolSet, type TokenUsage } from '../lib/model';
+import { ApiError } from '../lib/errors';
 import { compactHistory, CompactionError, protectedHistoryStart, summaryMessage, summaryScope, SummaryBody, type RetiredSource, type SummaryCheckpoint } from './compaction';
 import { historyPages } from './history';
 import { fixedContextTokens } from './context';
@@ -9,7 +10,7 @@ import type { TurnPolicy } from './policy';
 import { loadPrompt, PROMPT_VERSION } from './prompts';
 import { settleModelRequest, type RunCounters } from './limits';
 import { reserveRunModel } from '../lib/model-accounting';
-import { estimateTokens } from '../lib/token-budget';
+import { modelInputTokens, modelContextWindow, assertContextWindow } from '../lib/model-context';
 import { RunStoppedError, withActiveRun } from './run-guard';
 import { memoryVisible } from './teaching-memory';
 
@@ -63,16 +64,18 @@ export async function prepareContextMemory(input: {
   const result = await compactHistory({
     pages: historyPages(db, { ...historyInput, ...(previous ? { after: { id: previous.throughMessageId, createdAt: previous.throughCreatedAt } } : {}) }),
     protectedFrom, retired, initialVersion: stored?.version,
-    previous, fixedTokens: fixedContextTokens(input), inputLimit: env().CONTEXT_INPUT_TOKENS,
+    previous, fixedTokens: fixedContextTokens(input), inputLimit: modelContextWindow(),
     outputReserve: env().MODEL_OUTPUT_TOKENS, ratio: env().CONTEXT_COMPACT_RATIO, summaryTokens: env().CONTEXT_SUMMARY_TOKENS,
     // Verbatim facts alone may outgrow the summary budget; keep them within a larger ceiling rather than failing every later turn.
-    relaxedSummaryTokens: Math.min(env().CONTEXT_SUMMARY_TOKENS * 3, Math.floor(env().CONTEXT_INPUT_TOKENS * 0.25)),
+    relaxedSummaryTokens: Math.min(env().CONTEXT_SUMMARY_TOKENS * 3, Math.floor(modelContextWindow() * 0.25)),
     summarize: async (prior, rows, maxOutputTokens) => {
       input.signal.throwIfAborted();
       for (const source of await retiredSources(rows.map((r) => r.id))) if (!retired.some((r) => r.memoryId === source.memoryId)) retired.push(source);
       const system = await loadPrompt('compact');
       const prompt = JSON.stringify({ previous: prior, retired, messages: rows.map(({ id, role, content }) => ({ id, role, text: content })) });
-      const callId = await reserveRunModel({ ...input, purpose: 'context_summary', inputTokens: estimateTokens({ system, prompt }) + 512, outputTokens: maxOutputTokens });
+      const summaryInput = modelInputTokens({ system, prompt });
+      assertContextWindow(summaryInput, maxOutputTokens, modelContextWindow());
+      const callId = await reserveRunModel({ ...input, purpose: 'context_summary', inputTokens: summaryInput, outputTokens: maxOutputTokens });
       const started = Date.now(); let usage: TokenUsage | undefined, error: string | undefined;
       try {
         if (env().LUMA_MOCK_AGENT) return { notes: [{ kind: 'progress', text: '（模型mock）已有讨论的来源已记录。', refs: [rows[0]!.id] }],
@@ -83,6 +86,7 @@ export async function prepareContextMemory(input: {
         usage = generated.usage;
         return extractJson(generated.raw);
       } catch (failure) {
+        if (failure instanceof ApiError && failure.code === 'MODEL_QUOTA') { error = failure.code; throw failure; }
         if (failure instanceof IncompleteSummaryError) usage = failure.usage;
         error = 'CONTEXT_SUMMARY_FAILED'; throw new CompactionError('长对话摘要生成失败，原文和已有摘要均已保留，可重试'); }
       finally {

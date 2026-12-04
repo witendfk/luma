@@ -1,3 +1,4 @@
+import { priorLearning } from './learning-recall';
 import { ApiError } from '../lib/errors';
 import { createSummaryCardJob } from '../services/summary-card';
 import { db } from '../lib/db';
@@ -14,6 +15,7 @@ import { readHistory, type MessageReadOptions } from './history-reader';
 import { readHistoricalToolResult } from './tool-result-memory';
 import { canReuseLesson } from './lesson-reuse';
 import { ensureLessonPractice, practiceSource, type PracticeSource } from '../services/lesson-practice';
+import { DiagramSupport } from './graphic-support';
 
 /**
  * 工具执行器（设计文档 §4.12 / §6.1）。
@@ -197,7 +199,7 @@ async function markExecution(
 }
 
 interface ReadContextInput extends Partial<MessageReadOptions> {
-  ref: 'subject' | 'artifacts' | 'attempt' | 'messages' | 'tool_result';
+  ref: 'subject' | 'artifacts' | 'attempt' | 'messages' | 'tool_result' | 'prior_learning';
   executionId?: string;
   attemptId?: string;
   sectionId?: string;
@@ -307,6 +309,7 @@ export async function readLearningContext(ctx: Pick<BatchExecutionContext, 'user
       },
     };
   }
+  if (input.ref === 'prior_learning') return { ok: true, mode: 'prior_learning', records: await priorLearning(ctx.userId, ctx.policy.subjectRevisionId!, input.query) };
   return readHistory(ctx, input);
 }
 
@@ -345,6 +348,12 @@ async function createMaterialJob(
     if (!artifact || !canReuseLesson(ctx.policy, source?.payload)) return { kind: 'error', code: 'FORBIDDEN', message: '讲义版本或解析权限不适用于本轮', retryable: false };
     return { kind: 'result', value: { ok: true, artifactId: artifact.id, type: 'lesson', status: 'published', reused: true } };
   }
+  const diagramSupport = toolName === 'createLesson' ? DiagramSupport.safeParse(frame.diagramSupport ?? input.diagramSupport) : undefined;
+  if (diagramSupport && (!diagramSupport.success || diagramSupport.data.status !== 'supported')) return {
+    kind: 'error', code: 'UNSUPPORTED_DIAGRAM', retryable: false,
+    message: diagramSupport.success ? `${diagramSupport.data.reason}。先向学生说明当前无法可靠绘制，改用文字分步说明，不创建讲义任务。`
+      : '生成图解前须先判断真实关系能否由五类图表达，在plan或createLesson.diagramSupport提交supported及适用图型；无法表达则说明并改用文字，不创建任务。',
+  };
   const key = `run:${ctx.runId}:goal:${goalType}`;
   const existing = await db.generationJob.findUnique({ where: { idempotencyKey: key } });
   if (existing) {
@@ -381,7 +390,9 @@ async function createMaterialJob(
   }
   const payload = {
     contentProfile: frame.contentProfile ?? { id: 'math', version: '1' },
+    ...(diagramSupport?.success ? { diagramSupport: diagramSupport.data } : {}),
     type,
+    ...(frame.backgroundMaterials ? { delivery: 'background' } : {}),
     subjectRevisionId: subject!.id,
     subjectText: (subject!.content as { text?: string }).text ?? '',
     tags: subject!.tags,

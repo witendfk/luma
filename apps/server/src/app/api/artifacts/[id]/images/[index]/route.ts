@@ -2,6 +2,7 @@ import { db } from '../../../../../../lib/db';
 import { withRoute, requireUser } from '../../../../../../lib/http';
 import { notFound } from '../../../../../../lib/errors';
 import { readLessonImage } from '../../../../../../storage/lesson-images';
+import { summaryCardImageReady } from '../../../../../../jobs/summary-card-contract';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export async function GET(req: Request, { params }: { params: Promise<{ id: string; index: string }> }) {
@@ -11,7 +12,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const artifact = await db.artifact.findFirst({ where: { id, type: { in: ['lesson', 'summary_card'] }, publishStatus: 'published', conversation: { userId } } });
     const card = (artifact?.content as { summaryCard?: { imageKey?: string; reviewed?: boolean; engine?: string; validation?: string } } | undefined)?.summaryCard;
     const key = artifact?.type === 'summary_card' && index === '0'
-      ? card?.reviewed === true || (card?.engine === 'knowledge-note-minimal-v1' && card.validation === 'local') ? card.imageKey : undefined
+      ? summaryCardImageReady(card) ? card?.imageKey : undefined
       : (artifact?.content as { lesson?: { illustrations?: Array<{ imageKey?: string }> } } | undefined)?.lesson?.illustrations?.[Number(index)]?.imageKey;
     if (!key) throw notFound('教学图片');
     let bytes: Buffer;

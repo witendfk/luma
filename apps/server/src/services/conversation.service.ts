@@ -78,9 +78,9 @@ export const conversationService = {
       const subject = await tx.learningSubject.create({ data: { conversationId: row.id, order: 0 } });
       const revision = input.initialText ? await tx.subjectRevision.create({ data: {
         conversationId: row.id, subjectId: subject.id, version: 1, type: subjectType,
-        content: { text: input.initialText, intent: input.intent ?? subjectType }, tags: [],
+        content: { text: input.initialText, intent: input.intent ?? subjectType, inputSource: 'text' }, tags: [], confirmedAt: new Date(),
       } }) : null;
-      await tx.learningProgress.create({ data: { conversationId: row.id, subjectId: subject.id, subjectRevisionId: revision?.id } });
+      await tx.learningProgress.create({ data: { conversationId: row.id, subjectId: subject.id, subjectRevisionId: revision?.id, stage: revision ? 'guiding' : 'clarifying' } });
       return tx.conversation.update({ where: { id: row.id }, data: { activeSubjectId: subject.id } });
     });
     return {

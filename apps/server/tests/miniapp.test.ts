@@ -9,10 +9,13 @@ test('启动清除旧预览记录和缓存，保留真实身份、输入与阅�
   storage.setStorageSync('luma_draft:home', '自己的问题');
   storage.setStorageSync('luma_draft:reader:real:3', 's2');
   const sandbox = miniappSandbox({}, { uni: storage });
-  const clean = sandbox.load('@/utils/legacy-preview').clearLegacyPreviewStorage;
+  const legacy = sandbox.load('@/utils/legacy-preview');
+  const clean = legacy.clearLegacyPreviewStorage;
   clean(); clean();
   assert.deepEqual([...storage.values.keys()].sort(), ['luma_draft:home', 'luma_draft:reader:real:3', 'luma_token']);
   assert.equal(storage.getStorageSync('luma_token'), 'real-account');
+  legacy.clearHomeComposerDraft();
+  assert.equal(storage.values.has('luma_draft:home'), false);
   storage.setStorageSync('luma_token', 'luma-ui-preview-only'); clean();
   assert.equal(storage.getStorageSync('luma_token'), undefined);
   const retired = sandbox.load('@/mocks/workspace');
@@ -46,6 +49,25 @@ test('后台重试成功后刷新消息和材料，清除旧失败提示', async
   assert.equal(chat.error, ''); assert.equal(chat.retryRunId, null);
   assert.equal(chat.messages[0].text, '概念一节已更新'); assert.equal(chat.artifacts[0].id, 'v3');
   chat.$dispose();
+});
+
+test('额度耗尽在实时失败及重进均明确提示，撤下重试入口且显式retry不再发送',async()=>{
+  let stream:any,requests=0;
+  const failure={code:'MODEL_QUOTA',message:'当前可用额度已用完，预计恢复时间：2026-12-01 20:30:00。已有内容已保留。',retryable:false};
+  const sandbox=miniappSandbox({
+    '@/utils/sse':{openTurnStream:(options:any)=>{stream=options;requests++;return {abort(){}};}},
+    '@/api/conversations':{
+      getConversation:async()=>({conversation:{id:'c'},artifacts:[],latestRun:{id:'r',status:'failed',error:failure}}),
+      listMessages:async()=>({items:[{id:'u',role:'user',runId:'r',status:'complete',content:{blocks:[{type:'text',text:'原问题'}]}}]}),
+    },
+  },{uni:storageMock()});
+  const pinia=sandbox.require('pinia');pinia.setActivePinia(pinia.createPinia());
+  const chat=sandbox.load('@/stores/conversation').useConversationStore();chat.currentId='c';
+  await chat.send('原问题');stream.onEvent({type:'run.started',runId:'r'});stream.onEvent({type:'run.failed',runId:'r',error:failure});
+  assert.equal(chat.error,failure.message);assert.equal(chat.retryRunId,null);assert.equal(chat.generating,false);
+  await chat.retry();assert.equal(requests,1);
+  await chat.refresh();assert.equal(chat.error,failure.message);assert.equal(chat.retryRunId,null);assert.equal(chat.messages[0].text,'原问题');
+  await chat.retry();assert.equal(requests,1);chat.$dispose();
 });
 
 test('切题先保存草稿；保存失败保留原题，生成中不切换', async () => {
@@ -429,6 +451,75 @@ test('停止期间禁止重复发送/取消，旧流和旧刷新不复活已停�
   chat.$dispose();
 });
 
+test('对话页阶段和工具活动跟随服务端事件，不提供等待计时器', async () => {
+  let stream: any;
+  const sandbox = miniappSandbox({ '@/utils/sse': {
+    openTurnStream: (options: any) => { stream = options; return { abort() {} }; },
+  } }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
+  await chat.send('请解释这道题');
+  assert.equal(chat.progressPhase, 'preparing');
+  assert.equal('progressStartedAt' in chat, false);
+  stream.onEvent({ type: 'run.started', runId: 'r' });
+  stream.onEvent({ type: 'run.progress', runId: 'r', phase: 'generating' });
+  assert.equal(chat.progressPhase, 'generating');
+  stream.onEvent({ type: 'tool.started', runId: 'r', toolExecutionId: 't', tool: 'readLearningContext' });
+  assert.equal(chat.progressPhase, 'tool'); assert.equal(chat.progressTool, 'readLearningContext');
+  stream.onEvent({ type: 'tool.finished', runId: 'r', toolExecutionId: 't', ok: true });
+  assert.equal(chat.progressPhase, 'generating');
+  stream.onEvent({ type: 'run.waiting', runId: 'r', waiting: 'user', jobIds: [] });
+  assert.equal(chat.generating, false);
+  chat.$dispose();
+});
+
+test('思路增量先建助手消息，正文合并同一条；完成刷新与失败均保留思路', async () => {
+  let stream: any;
+  const sandbox = miniappSandbox({
+    '@/utils/sse': { openTurnStream: (options: any) => { stream = options; return { abort() {} }; } },
+    '@/api/conversations': {
+      getConversation: async () => ({ conversation: { id: 'c' }, artifacts: [], latestRun: { id: 'r', status: 'waiting_user' } }),
+      listMessages: async () => ({ items: [{ id: 'saved', role: 'assistant', runId: 'r', status: 'complete',
+        content: { reasoningSummary: '先看定义域，再核验奇偶性。', blocks: [{ type: 'text', text: '先看端点。' }] } }] }),
+    },
+  }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
+  await chat.send('题目'); stream.onEvent({ type: 'run.started', runId: 'r' });
+  stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '先看定义域，' });
+  assert.equal(chat.messages.length, 2); assert.equal(chat.messages[1].text, '');
+  stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '再核验奇偶性。' });
+  stream.onEvent({ type: 'text.delta', runId: 'r', delta: '先看端点。' });
+  assert.equal(chat.messages.length, 2); assert.equal(chat.messages[1].reasoningSummary, '先看定义域，再核验奇偶性。');
+  stream.onEvent({ type: 'run.waiting', runId: 'r', waiting: 'user', jobIds: [] });
+  await chat.refresh();
+  assert.equal(chat.messages[0].reasoningSummary, '先看定义域，再核验奇偶性。');
+  assert.equal(chat.messages[0].incomplete, false);
+  await chat.send('继续'); stream.onEvent({ type: 'run.started', runId: 'failed' });
+  stream.onEvent({ type: 'thinking.summary', runId: 'failed', delta: '接下来检查单调性。' });
+  stream.onEvent({ type: 'run.failed', runId: 'failed', error: { message: '连接中断' } });
+  assert.equal(chat.messages.at(-1).reasoningSummary, '接下来检查单调性。');
+  assert.equal(chat.messages.at(-1).incomplete, true);
+  chat.$dispose();
+});
+
+test('仅思路以及思路正文一起重置时，不留下空消息；旧流不能改写新会话思路', async () => {
+  let stream: any;
+  const sandbox = miniappSandbox({ '@/utils/sse': { openTurnStream: (options: any) => { stream = options; return { abort() {} }; } } }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
+  await chat.send('题目'); stream.onEvent({ type: 'run.started', runId: 'r' });
+  stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '旧思路' });
+  stream.onEvent({ type: 'thinking.reset', runId: 'r' }); assert.equal(chat.messages.length, 1);
+  stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '新思路' });
+  stream.onEvent({ type: 'text.delta', runId: 'r', delta: '正文' });
+  stream.onEvent({ type: 'text.reset', runId: 'r' }); stream.onEvent({ type: 'thinking.reset', runId: 'r' });
+  assert.equal(chat.messages.length, 1);
+  chat.reset(); chat.currentId = 'new';
+  stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '迟到思路' });
+  assert.equal(chat.messages.length, 0); chat.$dispose();
+});
+
 test('取消响应丢失先只读对账；切换会话后迟到取消不能刷新新会话', async () => {
   let failCancel!: (e: Error) => void, reads = 0;
   const sandbox = miniappSandbox({ '@/api/conversations': {
@@ -618,7 +709,7 @@ test('回到顶部按游标前插更早的消息并推进游标；重复调用�
   const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
   const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
   await chat.refresh();
-  assert.deepEqual(chat.messages.map((m: any) => m.id), ['latest']); assert.equal(chat.olderCursor, 'cursor-1'); assert.equal(reads.length, 1);
+  assert.deepEqual([...chat.messages].map((m: any) => m.id), ['latest']); assert.equal(chat.olderCursor, 'cursor-1'); assert.equal(reads.length, 1);
   const loading = chat.loadOlderMessages();
   await chat.loadOlderMessages(); // 加载中直接返回
   assert.equal(reads.length, 2); assert.equal(reads[1], 'cursor-1'); assert.equal(chat.loadingOlder, true);
@@ -812,4 +903,19 @@ test('相同内容的排版只请求一次、并发合并；请求失败或排�
   assert.equal(cache.readContentRender(cache.contentRenderKey('公式 $x=0$', undefined)), undefined); // 最久没用的先淘汰
   assert.equal(cache.readContentRender(cache.contentRenderKey('公式 $x=1$', undefined))?.blocks.length, 1);
   assert.equal(requests, 4 + 1 + cache.RENDER_CACHE_LIMIT + 1);
+});
+
+
+test('流式完成后的自动refresh合并最新页，保留前插历史和旧游标', async () => {
+  const msg = (id: string) => ({ id, role: 'assistant', status: 'complete', content: { blocks: [{ type: 'text', text: id }] } });
+  let latest = [msg('last1')];
+  const sandbox = miniappSandbox({ '@/api/conversations': {
+    getConversation: async () => ({ conversation: { id: 'c', activeSubjectId: 's' }, artifacts: [] }),
+    listMessages: async (_: string, cursor?: string) => cursor ? ({ items: [msg('older')], nextCursor: 'still-older' }) : ({ items: latest, nextCursor: 'old' }),
+  } }, { uni: storageMock() });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); await chat.open('c'); await chat.loadOlderMessages();
+  latest = [msg('last1'), msg('last2')]; await chat.refresh();
+  assert.deepEqual([...chat.messages].map((m: any) => m.id), ['older', 'last1', 'last2']);
+  assert.equal(chat.olderCursor, 'still-older'); assert.equal(chat.olderCount, 1); chat.$dispose();
 });

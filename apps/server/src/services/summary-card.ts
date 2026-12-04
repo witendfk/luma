@@ -87,15 +87,16 @@ export async function queueRequestedSummary(tx: Prisma.TransactionClient, input:
     }
     return { jobId: existing.id, status: existing.status, artifactId: existing.resultArtifactId };
   }
-  const evaluation = await tx.learningCheckEvaluation.findFirst({ where: { runId: completion.runId, evaluation: 'pass',
+  const evaluation = await tx.learningCheckEvaluation.findFirst({ where: { evaluation: 'pass',
     check: { status: 'active', nodeId: completion.nodeId, node: { status: 'checked', routeId: completion.routeId,
       route: { subjectRevisionId: revision.id, status: 'active' } } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: { check: { include: { node: { include: { route: true } } } } } });
   if (!evaluation) throw invalidFormat('这个知识点需要重新验证，暂不生成手记');
   const node = evaluation.check.node, route = node.route;
   const profile = { id: route.contentProfileId, version: route.contentProfileVersion };
   const rows = await tx.message.findMany({ where: { conversationId: input.conversationId, subjectRevisionId: revision.id,
-    role: 'assistant', status: 'complete', createdAt: { lte: reply.createdAt } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 12 });
+    role: 'assistant', status: 'complete', createdAt: { lte: evaluation.createdAt > reply.createdAt ? evaluation.createdAt : reply.createdAt } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 12 });
   const runs = await tx.agentRun.findMany({ where: { id: { in: rows.flatMap((m) => m.runId ? [m.runId] : []) } }, select: { id: true, taskFrame: true, policySnapshot: true } });
   const messages = rows.filter((m) => {
     const origin = runs.find((r) => r.id === m.runId); if (!origin) return false;

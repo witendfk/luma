@@ -21,18 +21,21 @@ export interface TaskFrameGoal {
   /** 只能由真实工具结果证明完成（§4.11） */
   completedArtifactId?: string;
   failure?: boolean;
+  background?: boolean;
 }
 
 export interface TaskFrame {
   /** 首次已确认教学回复；重试保留，确认前的澄清不算教学。 */
   guidanceFirst?: boolean;
+  backgroundMaterials?: boolean;
   lessonOffer?: { messageId: string; target: string; question: string };
+  diagramSupport?: import('./graphic-support').DiagramSupport;
   learningIntent?: 'start' | 'continue' | 'none';
   contentProfile?: import('./content-profile').ContentProfileRef;
   memoryCandidates?: Array<{kind: 'request' | 'difficulty' | 'attempt' | 'open_question' | 'constraint'; text: string; quote: string}>;
   conditionCorrection?: boolean;
   readback?: { reason: 'history_reference'; status: 'pending' | 'read' | 'clarified'; triggerMessageId: string;
-    sourceMessageIds: string[]; candidateMessageIds: string[]; ranges: Record<string, number> };
+    sourceMessageIds: string[]; sourceRouteIds?: string[]; candidateMessageIds: string[]; ranges: Record<string, number> };
   memoryWrite?: { accepted: string[]; rejected: Array<{index: number; code: string}> };
   /** chat=自由输入；solution=主动查看解析；material=含材料生成目标 */
   kind: 'chat' | 'solution' | 'material';
@@ -58,7 +61,9 @@ export function taskFrameFrom(json: unknown): TaskFrame {
   const src = json as Partial<TaskFrame>;
   return {
     guidanceFirst: src.guidanceFirst,
+    backgroundMaterials: src.backgroundMaterials,
     lessonOffer: src.lessonOffer,
+    diagramSupport: src.diagramSupport,
     learningIntent: src.learningIntent,
     contentProfile: src.contentProfile,
     memoryWrite: src.memoryWrite,

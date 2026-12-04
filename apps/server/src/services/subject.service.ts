@@ -116,7 +116,7 @@ export const subjectService = {
           subquestions,
           activeSubquestionIndex: subquestions.length ? selected ?? 0 : null,
           // 新版本必须重新确认（FR-03：确认前不按未核实条件生成解答）
-          confirmedAt: null,
+          confirmedAt: latest.originAttachmentId || (latest.content as { attachmentIds?: string[] })?.attachmentIds?.length ? null : new Date(),
           originAttachmentId: latest.originAttachmentId,
         },
       });
@@ -128,8 +128,8 @@ export const subjectService = {
       });
       const progress = await tx.learningProgress.upsert({
         where: { subjectId: object.id },
-        update: { version: { increment: 1 }, currentArtifactId: null, currentSectionId: null, currentAttemptId: null, currentExerciseId: null, destination: 'chat', subjectRevisionId: revision.id, stage: 'clarifying' },
-        create: { conversationId, subjectId: object.id, subjectRevisionId: revision.id, stage: 'clarifying' },
+        update: { version: { increment: 1 }, currentArtifactId: null, currentSectionId: null, currentAttemptId: null, currentExerciseId: null, destination: 'chat', subjectRevisionId: revision.id, stage: revision.confirmedAt ? 'guiding' : 'clarifying' },
+        create: { conversationId, subjectId: object.id, subjectRevisionId: revision.id, stage: revision.confirmedAt ? 'guiding' : 'clarifying' },
       });
       await tx.conversation.update({ where: { id: conversationId }, data: { lastActiveAt: new Date() } });
       return { subject: revision, progress };

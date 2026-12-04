@@ -6,7 +6,7 @@
 
 ## 1 当前调试方式
 
-小程序始终连接真实业务 API，教学内容由服务端配置的 GPT 生成。已停用交互验收预览模式，环境变量不能重新启用示例工作区，也不会在网络或模型失败时回退到示例回答。
+小程序始终连接真实业务 API，教学内容由服务端配置的教学模型生成。已停用交互验收预览模式，环境变量不能重新启用示例工作区，也不会在网络或模型失败时回退到示例回答。
 
 自动化测试可在独立沙箱或 `NODE_ENV=test` 进程使用模型替身；开发和生产服务禁止启用 `LUMA_MOCK_AGENT`。开发身份只解决本地登录，不模拟教学内容。
 
@@ -17,7 +17,7 @@
 在微信开发者工具打开已编译小程序，连接 `http://localhost:4000` 的 Next.js API。开发者工具中启用本地“不校验合法域名、TLS 及 HTTPS 证书”，即可联调本地 HTTP；这不要求先部署、真机扫码或上传体验版。
 
 - 业务请求始终走真实接口；开发身份 `VITE_DEV_LOGIN` + `LUMA_DEV_FAKE_LOGIN` 可继续使用，得到可校验的应用登录态和本人数据库记录。
-- API 与 worker 使用真实 GPT 凭据，`LUMA_MOCK_AGENT=false`；测试替身只用于隔离的自动化测试，不作为页面联调模式。
+- API 与 worker 使用真实模型凭据，`LUMA_MOCK_AGENT=false`；测试替身只用于隔离的自动化测试，不作为页面联调模式。
 - 上传视觉先用模拟器文件选择器验证。开发附件保存在服务端`.luma/uploads`私有目录；生产环境不可用，部署COS仍待接入。模拟器通过不等于手机相机/权限通过，真机预览验证留到交付；不需要先发布体验版。具体可用能力查progress，不得返回预设识别结果。
 - 每段完成后在工具 Network/Console 检查业务请求、状态及恢复，服务端查运行/任务日志，数据库核对对象与轮次；这一套就是当前前后端联调。
 - 真实微信换码、手机键盘/手势和体验版另在 B07 验证；需要时可以提前单测，不构成开发前置条件。
@@ -51,16 +51,38 @@ pnpm db:up
 pnpm --filter @luma/server exec prisma migrate deploy
 ```
 
-`apps/server/.env` 保留数据库地址等配置，密钥仅放服务端。本地真实 GPT 联调在未跟踪的 `apps/server/.env.local` 配置：
+`apps/server/.env` 保留数据库地址等配置，密钥仅放服务端。本地真实模型联调在未跟踪的 `apps/server/.env.local` 配置：
 
 ```dotenv
 LUMA_DEV_FAKE_LOGIN=true
 LUMA_MOCK_AGENT=false
 ```
 
+### 模型、接口与推理档位
+
+服务端用 `LUMA_MODEL_ID`、`OPENAI_API_KEY`、`OPENAI_BASE_URL` 指定教学模型，当前为智谱 `glm-5.4`，经 OpenAI 兼容的 `/chat/completions` 调用（没有 `/responses`）。换模型只改这几项，学生端不感知；选型与取舍见[技术决策](design/decisions.md)。
+
+```dotenv
+LUMA_MODEL_ID=<模型型号>
+OPENAI_BASE_URL=<OpenAI 兼容接口地址>
+MODEL_CONTEXT_TOKENS=1000000
+MODEL_MAX_OUTPUT_TOKENS=128000
+CONTEXT_INPUT_TOKENS=1000000
+LONG_TASK_CONTEXT_INPUT_TOKENS=1000000
+MODEL_OUTPUT_TOKENS=16384
+MAX_RUN_TOKENS=0
+LUMA_MODEL_REASONING_EFFORT=medium
+```
+
+真实联调有三个坑：
+
+- **流式参数**：智谱只在显式传 `tool_stream: true` 时才流式返回工具参数，否则正文要等整段工具参数生成完才出现。`lib/model-fetch.ts` 会对 `glm-` 型号自动补上，其他兼容型号不经过这条逻辑。
+- **推理输出量大**：模型默认带推理，单次输出常有两到五千 token，是首段等待的主因。主对话和数学复核使用`LUMA_MODEL_REASONING_EFFORT`（low/medium/high/max），手记构图固定low；讲义、题组及题组复核/修复使用`LUMA_MATERIAL_REASONING_EFFORT`，留空继承主配置，避免材料请求漏传而退回上游默认。
+- **窗口与输出是两件事**：当前模型[官方规格](https://docs.bigmodel.cn/cn/guide/models/glm-5.4)为1M窗口、128K最大输出。本机按规格配置，MODEL_OUTPUT_TOKENS=16384仅为单次输出预留，不是上下文上限；讲义可用`LESSON_OUTPUT_TOKENS`单独预留，题组/复核/修复用`PRACTICE_OUTPUT_TOKENS`；留空均继承全局值，去除讲义硬编码10000。单独预留仍须经过同一窗口预检，增加预留不保证材料完整。固定16000校验已删除，总输入加输出仍须装入窗口；.env.local不提交Git。
+
 ### 教学模型与知识手记
 
-知识手记使用现有教学 GPT：一次受限构图工具调用 → 本地结构/排版检查 → 线稿/图形/公式绘制整张 PNG。最小版本不追加模型视觉复核或自动修正。保留图示、箭头、对比和注释的知识关系，不把大段文字截图作为手记；不需要另配图片模型。旧独立图片适配器保留兼容代码，不是当前手记调用链。
+知识手记使用现有教学模型：一次受限构图工具调用 → 本地结构/排版检查 → 线稿/图形/公式绘制整张 PNG。最小版本不追加模型视觉复核或自动修正。保留图示、箭头、对比和注释的知识关系，不把大段文字截图作为手记；不需要另配图片模型。旧独立图片适配器保留兼容代码，不是当前手记调用链。
 
 Node 不自动继承 macOS 系统代理。需要出站代理时，在服务端 `.env.local` 配置：
 
@@ -68,7 +90,7 @@ Node 不自动继承 macOS 系统代理。需要出站代理时，在服务端 `
 LUMA_MODEL_PROXY_URL=http://127.0.0.1:7897
 ```
 
-此配置仅用于教学模型请求（含视觉、材料和摘要），保留 TLS 校验，不影响本地数据库和 API。端口以本机现有代理为准；部署时留空或改为服务器可访问的地址。学生与老师无需配置代理，只访问应用服务端。修改后重启 API 和 worker。
+此配置仅用于教学模型请求（含视觉、材料和摘要），保留 TLS 校验，不影响本地数据库和 API。端口以本机现有代理为准；部署时留空或改为服务器可访问的地址。学生无需配置代理，只访问应用服务端。修改后重启 API 和 worker。
 
 小程序 `apps/miniapp/.env.local` 配置：
 
@@ -137,25 +159,25 @@ pnpm test:context   # 独立测试账号：80%阈值摘要、跨轮复用、精�
 
 ## 真实图文联调
 
-教学正文与结构化步骤图解由 `LUMA_MODEL_ID` 指定的同一 GPT 生成，通过 schema、图形及实际PNG本地检查后发布；竞赛最小版本暂停讲义的额外模型视觉复核与质量修正循环。该链路不调用独立图像模型，也不依赖 COS。生成任务保留草稿和本地检查状态，失败可显式重试；合法草稿恢复无需再次调用模型。
+教学正文与结构化步骤图解由 `LUMA_MODEL_ID` 指定的同一教学模型生成，通过 schema、图形及实际PNG本地检查后发布；竞赛最小版本暂停讲义的额外模型视觉复核与质量修正循环。该链路不调用独立图像模型，也不依赖 COS。生成任务保留草稿和本地检查状态，失败可显式重试；合法草稿恢复无需再次调用模型。
 
 启动 API、worker 和正式 API 模式的小程序后，在微信工具中打开会话，点击生成图文讲解；完成后进入阅读页。公式通过 `/api/content/render` 排版，段落追问携带讲义和章节引用。
 
-知识手记与教学正文共用服务端 GPT 配置。密钥仅放忽略的 `.env.local`，不提交 Git。
+知识手记与教学正文共用服务端模型配置。密钥仅放忽略的 `.env.local`，不提交 Git。
 
-上下文预算：普通请求 `CONTEXT_INPUT_TOKENS=300000`，长材料 `LONG_TASK_CONTEXT_INPUT_TOKENS=1000000`；`MAX_RUN_TOKENS=1000000` 单独限制一次运行的累计用量。配置不代表网关容量已实测。输入按GPT编码估算；普通窗口内另预留输出，`CONTEXT_COMPACT_RATIO=0.8`触发滚动摘要，`CONTEXT_SUMMARY_TOKENS=4096`限制摘要大小；不再固定只取12条或直接丢弃旧历史。更改环境变量后重启 API 和 worker。
+窗口防溢出：有效窗口=min(MODEL_CONTEXT_TOKENS, 当前路径应用窗口)，对话路径用CONTEXT_INPUT_TOKENS，材料路径用LONG_TASK_CONTEXT_INPUT_TOKENS；两者均表示输入+输出的总窗口。模型窗口缺省时使用两条应用上限中较小者。本机当前均为1000000，按tokenizer加余量估算system、历史、工具schema/结果、图片及输出预留；80%触发旧完整轮次摘要，最近3轮/当前条件保留，摘要保存后才换投影，原文可回读。整理后仍装不下才拒绝发送。累计调用token完整记录，MAX_RUN_TOKENS=0默认不据此停止；若显式设正数，仅作独立成本保护。请求次数、超时及防空转保护保留。SDK各调用入口执行相同预检，格式修复增加的上次输出也重新计入。更改环境变量后重启API与worker；换模型/网关需同步真实窗口与最大输出能力，不把本机配置当作满载实测。
 
-真实局部修订检查会使用已配置 GPT 并写入指定开发会话，按需手动运行 `pnpm --filter @luma/server test:reading:live <conversationId>`；`--verify-latest` 只核验最新局部修订任务，不额外调用模型。
+真实局部修订检查会使用已配置模型 并写入指定开发会话，按需手动运行 `pnpm --filter @luma/server test:reading:live <conversationId>`；`--verify-latest` 只核验最新局部修订任务，不额外调用模型。
 
-`pnpm --filter @luma/server test:context --live` 使用已配置GPT在独立测试账号验证真实摘要和续接；脚本用18k测试窗口触发80%阈值，不修改环境文件或已有学习记录，结束仅清理自己的测试账号。普通 `test:context` 为真库+模型mock，不冒充真实摘要质量。
+`pnpm --filter @luma/server test:context --live` 使用已配置模型在独立测试账号验证真实摘要和续接；脚本用32k测试窗口和4096输出预留触发80%阈值，不修改环境文件或已有学习记录，结束仅清理自己的测试账号。普通 `test:context` 为真库+模型mock，不冒充真实摘要质量。
 
 调用记录可查 `context_summary` 用途和 `cachedInputTokens`；该数是输入token子集，不减掉窗口用量。公式/图形缓存仅进程内，重启冷启动，不缓存任意教学回复或学生资料。
 
-教学记忆真实GPT抽验从 `apps/server` 执行 `node --import tsx scripts/memory-live-check.ts`：创建独立账号，故意让摘要漏掉讲法与方法，核验记忆提取、search→read及后续教学，产生真实模型用量。结束自动清理自己的数据，脱敏报告保存在忽略目录 `.luma/checks/`；不向用户学习列表种入示例。
+教学记忆真实模型抽验从 `apps/server` 执行 `node --import tsx scripts/memory-live-check.ts`：创建独立账号，故意让摘要漏掉讲法与方法，核验记忆提取、search→read及后续教学，产生真实模型用量。结束自动清理自己的数据，脱敏报告保存在忽略目录 `.luma/checks/`；不向用户学习列表种入示例。
 
 ## 8 本地教学 Skill
 
-`apps/server/src/agent/skills/luma-tutor/SKILL.md`是项目运行资源；`loadTutoringPolicy`读取“教学边界”起的正文，主对话通过`assembleSystem`、后台通过`loadTeachingTaskPrompt`将实际内容发给GPT。参考原文`references/sigma/`不自动加载，学生端不访问GitHub或临时目录。
+`apps/server/src/agent/skills/luma-tutor/SKILL.md`是项目运行资源；`loadTutoringPolicy`读取“教学边界”起的正文，主对话通过`assembleSystem`、后台通过`loadTeachingTaskPrompt`将实际内容发给教学模型。参考原文`references/sigma/`不自动加载，学生端不访问GitHub或临时目录。
 
 修改Skill后开启下一轮请求会重新读取内容（开发和测试环境不缓存；生产进程内同一文件只读一次，改完需重启）；修改TypeScript加载代码时确认API/worker已热更新，非watch进程需重启。运行方式仍使用本文已有pnpm脚本；资源目录依次按`<cwd>/src/agent`和`<cwd>/apps/server/src/agent`查找，因此从apps/server或仓库根目录启动都能找到，资源读取失败会报出尝试过的完整路径，不能静默当作已有教学策略。定向请求装配检查：
 
@@ -163,4 +185,4 @@ pnpm test:context   # 独立测试账号：80%阈值摘要、跨轮复用、精�
 pnpm --filter @luma/server exec node --import tsx --test tests/tutoring.test.ts
 ```
 
-该检查使用SDK模型替身捕获实际输入，不调用真实GPT，不证明教学效果；真实行为验收归T01/T04。当前开发不需要为此做生产构建或部署。
+该检查使用SDK模型替身捕获实际输入，不调用真实模型，不证明教学效果；真实行为验收归T01/T04。当前开发不需要为此做生产构建或部署。

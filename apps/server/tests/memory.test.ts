@@ -4,13 +4,34 @@ import { MemoryOperation, memoryScopeKey, memoryVisible, memoryStatus, evidenceP
 import { estimateTokens } from '../src/lib/token-budget';
 import { db } from '../src/lib/db';
 import { replaceMethod } from './helpers/mock';
+import { priorLearning } from '../src/agent/learning-recall';
 import { MessageReadOptions, boundedRead, normalizeHistoryQuery } from '../src/agent/history-reader';
-import { initialReadback, observeReadback, validateReadback } from '../src/agent/readback';
+import { initialReadback, observeReadback, observePriorLearning, validateReadback } from '../src/agent/readback';
 import type { TurnPolicy } from '../src/agent/policy';
 import type { TaskFrame } from '../src/agent/types';
 
 const policy: TurnPolicy = { subjectId: 's', subjectRevisionId: 'r', stage: 'guiding', subjectConfirmed: true,
   allowedTools: [], allowSolution: false, answerPermission: false, focus: {} };
+
+test('跨对话续学查询绑定本人和旧版本，仅投影有来源的通用卡点而不继承条件或答案', async (t) => {
+  replaceMethod(t, db.learningRoute, 'findMany', async (args: any) => {
+    assert.equal(args.where.subjectRevision.conversation.userId, 'me');
+    assert.equal(args.where.subjectRevisionId.not, 'now');
+    assert.equal(args.take, 5);
+    return [{ id: 'old-route', subjectRevisionId: 'old', goal: '比较端点', updatedAt: new Date(), nodes: [{ objective: '比较距离', status: 'checked' }] }];
+  });
+  replaceMethod(t, db.teachingMemory, 'findMany', async (args: any) => {
+    assert.deepEqual(args.where.subjectRevisionId.in, ['old']);
+    assert.equal(args.where.containsSolution, false);
+    assert.ok(!args.where.kind.in.includes('constraint'));
+    assert.deepEqual(args.where.status.in, ['active', 'candidate']);
+    return [{ id: 'm', subjectRevisionId: 'old', kind: 'difficulty', text: '曾混淆横坐标与函数值', status: 'candidate', evidence: { messageId: 'source' } }];
+  });
+  const result = await priorLearning('me', 'now');
+  assert.equal(result[0]!.nodes[0]!.historicalStatus, 'checked');
+  assert.deepEqual(result[0]!.notes[0]!.evidence, { messageId: 'source' });
+  assert.ok(!('confirmedAt' in result[0]!));
+});
 test('记忆范围稳定且区分材料版本；对象要求可进入段落，原题卡点不进入练习', () => {
   assert.equal(memoryScopeKey({ sectionId: 's', artifactId: 'a' }), memoryScopeKey({ artifactId: 'a', sectionId: 's' }));
   assert.notEqual(memoryScopeKey({ artifactId: 'a', artifactVersion: 1 }), memoryScopeKey({ artifactId: 'a', artifactVersion: 2 }));
@@ -90,4 +111,67 @@ test('evidencePack 装不下的更早条目被淘汰并注明数量，有效条�
   const candidates = notes.filter((n) => n.status === 'candidate');
   assert.ok(pack!.items.some((item) => item.id === candidates.at(-1)!.id), '最新的候选保留');
   assert.ok(!pack!.items.some((item) => item.id === candidates[0]!.id), '最早的候选先淘汰');
+});
+
+
+test('证据包在查询里先按本人对象/焦点筛选，冲突独立保留不受普通记录数量影响', async (t) => {
+  const queries: any[] = [];
+  replaceMethod(t, db.subjectRevision, 'findFirst', async () => ({ id: 'r', subjectId: 's', version: 1 }));
+  replaceMethod(t, db.teachingMemory, 'findMany', async ({ where, take }: any) => {
+    queries.push({ where, take });
+    assert.equal(where.subjectRevisionId, 'r'); assert.equal(where.containsSolution, false);
+    assert.ok(where.OR.some((condition: any) => condition.scopeKey === memoryScopeKey({ artifactId: 'current' })));
+    return where.status === 'conflicted' ? [{ id: 'old-conflict', status: 'conflicted', kind: 'constraint', text: '尚需核对', scope: { artifactId: 'current' }, createdAt: new Date(0), containsSolution: false, version: 1 }] : [];
+  });
+  const pack = await evidencePack({ userId: 'u', conversationId: 'c', policy: { ...policy, focus: { artifactId: 'current' } } });
+  assert.equal(pack?.items[0]?.id, 'old-conflict');
+  assert.equal(queries[0].take, undefined, '待确认冲突不被最新1000条截取');
+  assert.equal(queries[1].take, 1000);
+});
+
+test('新话题自动召回按当前目标保守筛选，不把旧题要求当长期偏好；明确接续可带历史候选', async (t) => {
+  let noteQueries = 0;
+  replaceMethod(t, db.learningRoute, 'findMany', async (args: any) => {
+    assert.equal(args.where.subjectRevision.conversation.userId, 'me');
+    assert.equal(args.take, 20);
+    return [{ id: 'equation', subjectRevisionId: 'old', goal: '理解等式两边同时减法的依据', updatedAt: new Date(), nodes: [{ objective: '用等式性质解释同减', status: 'learning' }] }];
+  });
+  replaceMethod(t, db.teachingMemory, 'findMany', async (args: any) => {
+    noteQueries++; assert.equal(args.where.kind.in.includes('request'), false); return [];
+  });
+  assert.deepEqual(await priorLearning('me', 'now', undefined, '概率里互斥与独立有什么区别'), []);
+  assert.equal(noteQueries, 0);
+  assert.equal((await priorLearning('me', 'now', undefined, '等式两边同时减法，为什么等式成立'))[0]?.sourceRouteId, 'equation');
+  assert.equal((await priorLearning('me', 'now', undefined, '接着上次没学完的内容继续'))[0]?.relevance, 'candidate_only');
+});
+
+test('只报告看过讲解不触发历史回读往返，真正的历史指代仍须核对来源', () => {
+  for (const text of ['刚才看过讲解了，想换一道没讲过的新题来验证', '之前已经看完这份讲义了，先不做正式练习', '上次读过解析，想独立试一试']) {
+    assert.equal(initialReadback(text, 'new'), undefined, text);
+  }
+  for (const text of ['刚才看过讲解了，但之前第二种方法是什么', '刚才讲解里的条件是不是x大于0', '根据之前的方法做一道新题']) assert.equal(initialReadback(text, 'new')?.status, 'pending');
+});
+
+test('一般跨对话接续使用已经读取的匹配路线，不重搜空会话；具体原话/条件仍待回读', () => {
+  const records = [{sourceRouteId:'old-route',goal:'比较二次函数闭区间端点到对称轴的距离',nodes:[{objective:'根据距离判断最大值端点'}]}];
+  const text='继续学闭区间最值，接着上次比较端点到对称轴距离的方法，给我一道新题。';
+  const make = (input:string):TaskFrame => ({kind:'chat',goals:[],guidanceFirst:true,readback:initialReadback(input,'u')});
+  const frame=make(text); observePriorLearning(frame,text,records);
+  assert.equal(frame.readback?.status,'read'); assert.deepEqual(frame.readback?.sourceRouteIds,['old-route']);
+  assert.equal(validateReadback(frame,{disposition:'wait_user',text:'用比较距离的方法试一道新题。'}),null);
+  for(const input of ['上次第二种方法是什么？','接着上次的方法，原题的条件是不是x大于0？','按照之前的原话解释对称轴方法','根据上次的概率方法继续']) {
+    const f=make(input); observePriorLearning(f,input,records); assert.notEqual(f.readback?.status,'read',input);
+  }
+  const absent=make(text);observePriorLearning(absent,text,[]);assert.equal(absent.readback?.status,'pending');
+  const later=make(text);later.guidanceFirst=false;observePriorLearning(later,text,records);assert.equal(later.readback?.status,'pending');
+});
+
+test('明确继续一个知识目标时相关路线优先，不把最近但无关的目标混进来', async(t)=>{
+  replaceMethod(t,db.learningRoute,'findMany',async()=>[
+    {id:'probability',subjectRevisionId:'p',goal:'区分概率中的互斥与独立',updatedAt:new Date(),nodes:[]},
+    {id:'quadratic',subjectRevisionId:'q',goal:'比较二次函数闭区间端点到对称轴距离',updatedAt:new Date(0),nodes:[]},
+  ]);
+  replaceMethod(t,db.teachingMemory,'findMany',async()=>[]);
+  assert.deepEqual((await priorLearning('me','now',undefined,'接着上次二次函数闭区间端点到对称轴距离的方法继续')).map(r=>r.sourceRouteId),['quadratic']);
+  assert.deepEqual(await priorLearning('me','now',undefined,'接着上次三角函数诱导公式的方法继续'),[]);
 });

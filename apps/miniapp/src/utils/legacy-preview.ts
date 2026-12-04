@@ -12,3 +12,8 @@ export function clearLegacyPreviewStorage(): void {
     // 本次无法访问存储时，下次启动继续清理；不会切回示例模式。
   }
 }
+
+/** The home composer is ephemeral; a fresh app launch must not resurrect stale input. */
+export function clearHomeComposerDraft(): void {
+  try { uni.removeStorageSync('luma_draft:home'); } catch { /* fresh composer remains usable */ }
+}

@@ -42,13 +42,27 @@ export async function withRoute(
     }
     // 请求体 JSON 解析失败统一转 400。只包 req.json 这一处：路由照常调用、不用各自 catch，
     // 也不会把业务里解析模型输出等处的 JSON.parse 错误误判成客户端问题
-    const parseJson = req.json.bind(req);
     req.json = async () => {
-      try {
-        return await parseJson();
-      } catch {
-        throw invalidFormat('请求体不是合法的 JSON');
+      const reader = req.body?.getReader();
+      const chunks: Uint8Array[] = []; let bytes = 0;
+      if (reader) {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > maxBodyBytes) {
+              await reader.cancel().catch(() => {});
+              throw new ApiError(ErrorCode.INVALID_FORMAT, '请求体过大，请缩小内容后再试', 413);
+            }
+            chunks.push(value);
+          }
+        } finally { reader.releaseLock(); }
       }
+      const data = new Uint8Array(bytes); let offset = 0;
+      for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+      try { return JSON.parse(new TextDecoder().decode(data)); }
+      catch { throw invalidFormat('请求体不是合法的 JSON'); }
     };
     const res = await fn({ requestId });
     res.headers.set('x-request-id', requestId);

@@ -19,6 +19,8 @@ export const ErrorCode = {
   RATE_LIMITED: 'RATE_LIMITED',
   /** 模型服务不可用 */
   MODEL_UNAVAILABLE: 'MODEL_UNAVAILABLE',
+  /** 上游使用额度耗尽，区别于短时间请求过快 */
+  MODEL_QUOTA: 'MODEL_QUOTA',
   /** 生成任务中断（进程重启等） */
   GENERATION_INTERRUPTED: 'GENERATION_INTERRUPTED',
   /** 资源不存在 */

@@ -1,6 +1,6 @@
 # Luma Documentation
 
-更新日期：2026-11-06。产品和技术文档以本目录为准；英文文件名、中文正文。运行时提示词与Skill属于代码资源，上游资料属于参考，不与现行规格混用。
+更新日期：2026-11-29。产品和技术文档以本目录为准；英文文件名、中文正文。运行时提示词与Skill属于代码资源，上游资料属于参考，不与现行规格混用。
 
 ## Start here
 
@@ -24,7 +24,7 @@
 | [agent](design/agent.md) | 执行循环、工具权限、上下文、预算和恢复 |
 | [tutoring](design/tutoring.md) | 教学策略、节点推进、验证证据与Sigma取舍 |
 | [data-api](design/data-api.md) | 实体/版本/来源、API与事件契约、兼容和目标契约 |
-| [decisions](design/decisions.md) | 技术选择及原因；不再维护一套任务或能力状态 |
+| [decisions](design/decisions.md) | 技术选择及原因；型号、接口与推理档位只在这里记录，不维护任务或能力状态 |
 
 ## Delivery
 
@@ -33,7 +33,7 @@
 | [plan](delivery/plan.md) | 任务定义、依赖、顺序、完成条件；不写完成流水 |
 | [progress](delivery/progress.md) | 当前状态快照、已接入/已验证/待完成及阻塞；更新原条目 |
 | [verification](delivery/verification.md) | 验证时点、环境、操作、结果、证据和限制；历史不冒充当前 |
-| [release](delivery/release.md) | 交付阶段部署、微信配置、成员和体验版操作 |
+| [release](delivery/release.md) | 交付阶段部署、微信配置、成员和体验版操作（后续里程碑，未排期） |
 | [development](development.md) | 本地配置、命令与排错；不维护功能完成清单 |
 
 ## Resources and history

@@ -1,3 +1,7 @@
+import { presentDiagram } from '../lib/teaching-graphic';
+import { canReuseLesson } from './lesson-reuse';
+import { Diagram } from '@luma/shared';
+import { ApiError, studentFailureMessage } from '../lib/errors';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { activeControllers, RunStoppedError, withActiveRun } from './run-guard';
@@ -6,7 +10,7 @@ import { aggregateJobUsage, reserveRunModel } from '../lib/model-accounting';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
 import type { EventEmitter } from '../lib/sse';
-import { nextAgentStep, type AgentStep, type ModelMessage, type ToolCall } from '../lib/model';
+import { nextAgentStep, type AgentStep, type ModelMessage, type ModelStepTiming, type ToolCall } from '../lib/model';
 import { assembleSystem, learningData, budgetContext, ContextBudgetError } from './context';
 import {
   clearFailure,
@@ -30,15 +34,18 @@ import { assistantToolCallsMessage, correctionMessage, toolResultsMessage } from
 import { executeBatch } from './tool-executor';
 import { nativeToolSet } from './tools';
 import { taskFrameFrom, type PendingBatch, type TaskFrame } from './types';
-import { isScopeConfirmation, lessonGenerationAllowed, selectTeachingGoals, solutionRequestedFromStudent } from './teaching-entry';
+import { conditionCorrectionFromStudent, isScopeConfirmation, lessonGenerationAllowed, selectTeachingGoals, solutionRequestedFromStudent, validateDiagramPlan, validateDiagramReply } from './teaching-entry';
 import { textOf } from './blocks';
 import { prefixCacheKey, prepareContextMemory } from './context-memory';
 import { CompactionError } from './compaction';
 import { MATH_PROFILE, UNCONFIGURED_PROFILE } from './content-profile';
-import { LearningUpdateError, saveLearningUpdate } from '../services/learning-route';
+import { LearningUpdateError, saveLearningUpdate, learningRouteView, assertReplyLearningFocus } from '../services/learning-route';
 import { validateLearningIntent } from './learning-contracts';
 import { observeToolProgress } from './progress';
 import { recordLearningCompletion } from '../services/summary-card';
+import { canUseExactMathStream, learningFacts, mathDraftSystem, mathDraftTools, mathStreamSystem, mathStreamTools, createMathReviewGate, mathReviewData, mathReviewSystem, mathReviewTools, needsMathReview, validateReviewedLearning, type MathReviewRecord } from './math-review';
+import { inspectStudentMath } from './math-check';
+import { assertContextWindow, modelContextWindow, modelInputTokens } from '../lib/model-context';
 
 /**
  * 驱动器（设计文档 §4.12）：唯一的循环所有者。
@@ -88,24 +95,27 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
     } finally { checking = false; }
   }, Math.min(1000, Math.max(20, Math.floor(env().RUN_LEASE_MS / 3))));
   let partialText = '';
+  let partialThinking = '';
   let partialMessageId: string | undefined;
-  let savedAt = 0, savedLength = 0;
+  let savedAt = 0, savedLength = 0, savedThinkingLength = 0;
   async function savePartial(text: string) {
     await withActiveRun(runId, owner, async (tx) => {
-      if (partialMessageId) await tx.message.update({ where: { id: partialMessageId }, data: { content: { blocks: [{ type: 'text', text }] } } });
+      const content = { blocks: [{ type: 'text', text }], ...(partialThinking ? { reasoningSummary: partialThinking } : {}) };
+      if (partialMessageId) await tx.message.update({ where: { id: partialMessageId }, data: { content } });
       else {
         const run = await tx.agentRun.findUniqueOrThrow({ where: { id: runId } });
         const row = await tx.message.create({ data: { conversationId: run.conversationId, subjectId: run.subjectId,
-          subjectRevisionId: run.subjectRevisionId, runId, role: 'assistant', status: 'incomplete', content: { blocks: [{ type: 'text', text }] } } });
+          subjectRevisionId: run.subjectRevisionId, runId, role: 'assistant', status: 'incomplete', content } });
         partialMessageId = row.id;
       }
     });
-    savedAt = Date.now(); savedLength = text.length;
+    savedAt = Date.now(); savedLength = text.length; savedThinkingLength = partialThinking.length;
   }
   async function resetPartial() {
     if (partialMessageId) await withActiveRun(runId, owner, (tx) => tx.message.deleteMany({ where: { id: partialMessageId, status: 'incomplete' } }));
     if (partialText) emit?.({ type: 'text.reset', runId });
-    partialText = ''; partialMessageId = undefined; savedLength = 0;
+    emit?.({ type: 'thinking.reset', runId });
+    partialText = ''; partialThinking = ''; partialMessageId = undefined; savedLength = 0; savedThinkingLength = 0;
   }
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -155,6 +165,17 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           batch,
         );
 
+        if (outcome.kind === 'waiting' && taskFrame.backgroundMaterials) {
+          markGoalsStarted(taskFrame, outcome.jobs);
+          taskFrame.goals.forEach((g) => { g.background = true; });
+          protocol.push(toolResultsMessage(outcome.jobs.map((j) => ({ toolCallId: j.toolCallId,
+            toolName: batch.items.find((i) => i.toolCallId === j.toolCallId)!.toolName,
+            value: { ok: true, status: 'queued', jobId: j.jobId, instruction: '材料后台生成中，先给不依赖图片的简短引导并respond结束，不等待或宣称已生成' } }))));
+          await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { pendingBatch: Prisma.DbNull,
+            waitingJobIds: [], taskFrame: asJson(taskFrame), protocol: asJson(protocol), counters: asJson(counters) } }));
+          for (const job of outcome.jobs) emit?.({ type: 'job.created', runId, jobId: job.jobId, artifactId: job.artifactId, artifactType: job.artifactType as 'lesson' | 'exercise_set' });
+          continue;
+        }
         if (outcome.kind === 'waiting') {
           // 长工具进入 waiting_job：释放前台连接，不保持模型空转（§4.5）
           markGoalsStarted(taskFrame, outcome.jobs);
@@ -178,6 +199,14 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         // 全部结果就绪：按 toolCallId 补回结果，才允许下一次决策（§4.13）
         const noProgress = observeToolProgress(counters, batch.decisionId, batch.items, outcome.results);
         protocol.push(toolResultsMessage(outcome.results));
+        const quotaFailure = outcome.results.map((result) => result.value as { ok?: boolean; code?: string; message?: string })
+          .find((value) => value?.ok === false && value.code === 'MODEL_QUOTA');
+        if (quotaFailure) {
+          await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId },
+            data: { pendingBatch: Prisma.DbNull, waitingJobIds: [], protocol: asJson(protocol), counters: asJson(counters) } }));
+          await failRun(runId, 'MODEL_QUOTA', studentFailureMessage('MODEL_QUOTA', quotaFailure.message), false, emit, owner);
+          return;
+        }
         observeReadback(taskFrame, outcome.results);
         mergeGoalCompletions(taskFrame, outcome.results);
         for (const r of outcome.results) {
@@ -227,15 +256,36 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         return;
       }
       const planning = !taskFrame.planned;
-      const tools = nativeToolSet(planning, lessonGenerationAllowed(taskFrame) ? policy.allowedTools : policy.allowedTools.filter((name) => name !== 'createLesson'));
-      const facts = await learningData(policy, conversation.userId, run.conversationId, taskFrame, runId);
-      const system = await assembleSystem(policy, taskFrame);
+      let tools = nativeToolSet(planning, lessonGenerationAllowed(taskFrame) ? policy.allowedTools : policy.allowedTools.filter((name) => name !== 'createLesson'));
+      const [facts, baseSystem] = await Promise.all([
+        learningData(policy, conversation.userId, run.conversationId, taskFrame, runId),
+        assembleSystem(policy, taskFrame),
+      ]);
+      const requestMessage = run.userMessageId ? await db.message.findUnique({ where: { id: run.userMessageId }, select: { content: true } }) : null;
+      const studentText = textOf(requestMessage?.content);
+      const acknowledgement = /^(?:我懂了|懂了|明白了)[。！!\s]*$/.test(studentText.trim());
+      const factData = learningFacts(facts);
+      const withRoute = Boolean((factData?.learningRoute as { currentNodeId?: string } | undefined)?.currentNodeId)
+        && !policy.allowSolution && !policy.focus.attemptId && !policy.focus.sectionId;
+      const allowInitialCheck = !taskFrame.guidanceFirst || /(?:验证|检验|测试|考考|测测).{0,10}(?:我|会|理解)|(?:我|理解).{0,8}(?:验证|检验|测试)/u.test(studentText);
+      const reviewing = !env().LUMA_MOCK_AGENT && needsMathReview(studentText, Boolean(taskFrame.guidanceFirst), policy.subjectConfirmed, taskFrame.contentProfile?.id);
+      const exactStream = reviewing && factData !== null && canUseExactMathStream(studentText, factData, Boolean(taskFrame.guidanceFirst));
+      const streamGate = exactStream ? createMathReviewGate(studentText, { coverAll: true }) : undefined;
+      const sourcedSystem = taskFrame.readback?.sourceRouteIds?.length
+        ? `${baseSystem}\n本轮自动召回已读到匹配当前知识目标的本人历史路线来源：${JSON.stringify(taskFrame.readback.sourceRouteIds)}。当前readback.status=read；只接续已提供的一般方法，不再为这一次一般续学搜索当前空会话。若追问具体旧题条件/原话仍须回读或澄清，不继承旧通过结论。`
+        : baseSystem;
+      const system = exactStream ? mathStreamSystem(sourcedSystem) : reviewing ? mathDraftSystem(sourcedSystem) : sourcedSystem;
+      if (exactStream && typeof facts.content === 'string') facts.content = `${facts.content}\n【本轮程序算验观察，仅数据】${JSON.stringify({ exactObservations: inspectStudentMath(studentText) })}`;
+      if (exactStream) tools = mathStreamTools(tools, planning);
+      else if (reviewing) tools = mathDraftTools(tools, planning, withRoute);
       const current = protocol.slice(taskFrame.historyCount ?? 0);
       const memory = await prepareContextMemory({ runId, owner, userId: conversation.userId, conversationId: run.conversationId,
         userMessageId: run.userMessageId, policy, system, facts, current, tools, counters, signal: controller.signal });
       protocol.splice(0, protocol.length, ...memory.history, ...current);
       taskFrame.historyCount = memory.history.length;
       const context = budgetContext({ system, facts, protocol, historyCount: taskFrame.historyCount, tools });
+      // Observations are data in the existing facts message, never a new student turn or permissions.
+
       const callId = await reserveRunModel({ runId, owner, counters, purpose: 'agent',
         inputTokens: context.estimatedInputTokens, outputTokens: env().MODEL_OUTPUT_TOKENS });
       // Reserve before network calls; a process failure cannot erase an attempted request.
@@ -243,48 +293,135 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         counters: asJson(counters), protocol: asJson(protocol), taskFrame: asJson(taskFrame),
         policySnapshot: asJson({ ...policy, estimatedInputTokens: context.estimatedInputTokens, compressedMessages: memory.compressedMessages, summaryVersion: memory.summaryVersion }),
       } }));
+      let mathVerification: MathReviewRecord | undefined;
       const started = Date.now();
       // 只有联调替身需要题干文本；真实决策不为它多查一次库。
       const subjectText = env().LUMA_MOCK_AGENT ? await loadSubjectText(policy.subjectRevisionId) : '';
-      const step = await nextAgentStep({
-        purpose: 'agent', system, messages: context.messages, tools, cacheKey: prefixCacheKey(conversation.userId, run.conversationId),
-        abortSignal: AbortSignal.any([controller.signal, AbortSignal.timeout(env().MODEL_REQUEST_MS)]),
-        mock: planning ? { kind: 'plan', plan: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] }, calls: [{ toolCallId: `plan_${randomUUID()}`, toolName: 'planTurn', input: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] } }] }
-          : env().LUMA_MOCK_AGENT ? mockStep(policy, taskFrame, subjectText) : undefined,
-        onText: async (delta) => {
+      emit?.({ type: 'run.progress', runId, phase: 'generating' });
+      let capabilityNotice: string | undefined, noticeEmitted = false;
+      const publicStream = {
+        onThinkingSummary: async (delta: string) => {
+          controller.signal.throwIfAborted();
+          partialThinking = (partialThinking + delta).slice(0, 1800);
+          if (!partialMessageId || Date.now() - savedAt > 600 || partialThinking.length - savedThinkingLength > 60) await savePartial(partialText);
+          if (emit && delta.trim()) counters.timing = { ...counters.timing, firstSummaryMs: counters.timing?.firstSummaryMs ?? Date.now() - run.startedAt.getTime(), summaryChunks: (counters.timing?.summaryChunks ?? 0) + 1 };
+          emit?.({ type: 'thinking.summary', runId, delta });
+        },
+        onText: async (delta: string) => {
+          if (capabilityNotice && !noticeEmitted) { delta = `${capabilityNotice}\n\n${delta}`; noticeEmitted = true; }
           controller.signal.throwIfAborted(); partialText += delta;
           if (emit) {
             if (!partialMessageId || Date.now() - savedAt > 600 || partialText.length - savedLength > 300) await savePartial(partialText);
+            if (delta.trim() && !counters.timing?.firstTeachingEmittedAt) counters.timing = { ...counters.timing, firstTeachingEmittedAt: Date.now(), firstTeachingMs: Date.now() - run.startedAt.getTime() };
+            if (delta) counters.timing = { ...counters.timing, textChunks: (counters.timing?.textChunks ?? 0) + 1 };
             emit({ type: 'text.delta', runId, delta });
           }
         },
-        onReset: resetPartial,
+        onReset: async () => { noticeEmitted = false; await resetPartial(); },
+      };
+      const modelTiming: ModelStepTiming = {};
+      let step = await nextAgentStep({ purpose: 'agent', allowInitialCheck, requirePlan: planning, requireLearningFocus: withRoute, timing: modelTiming, system, messages: context.messages, tools, forceRespond: acknowledgement,
+        cacheKey: prefixCacheKey(conversation.userId, run.conversationId), abortSignal: controller.signal,
+        ...(!reviewing || exactStream ? publicStream : {}),
+        ...(streamGate ? { respondGate: streamGate.validate } : {}),
+        mock: planning ? { kind: 'plan', plan: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] }, calls: [{ toolCallId: `plan_${randomUUID()}`, toolName: 'planTurn', input: { contentProfileId: 'math', learningIntent: 'none', goals: [], memories: [] } }] }
+          : env().LUMA_MOCK_AGENT ? mockStep(policy, taskFrame, subjectText) : undefined,
       });
       settleModelRequest(counters, callId, step.usage);
       counters.calls.push({ purpose: 'agent', model: env().LUMA_MOCK_AGENT ? 'mock' : env().LUMA_MODEL_ID,
-        attempt: counters.modelRequests.agent!, durationMs: Date.now() - started,
+        attempt: counters.modelRequests.agent!, durationMs: Date.now() - started, timing: modelTiming,
         inputTokens: step.usage?.inputTokens ?? null, outputTokens: step.usage?.outputTokens ?? null,
         cachedInputTokens: step.usage?.cachedInputTokens ?? null,
         ...(step.kind === 'issue' ? { error: step.code } : {}) });
       await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { counters: asJson(counters) } }));
       controller.signal.throwIfAborted();
 
-      if (step.kind === 'plan') {
-        if (!planning) { await failRun(runId, 'PROTOCOL', '本轮目标已记录，不能重复规划', false, emit, owner); return; }
-        taskFrame.contentProfile = step.plan.contentProfileId === 'math' ? MATH_PROFILE : UNCONFIGURED_PROFILE;
-        taskFrame.learningIntent = step.plan.learningIntent;
+      if (exactStream && step.kind === 'respond') mathVerification = streamGate?.record;
+      if (reviewing && !exactStream && step.kind === 'respond') {
+        const draft = step;
+        const support = draft.plan?.diagramSupport ?? taskFrame.diagramSupport;
+        capabilityNotice = support?.status === 'unsupported' ? support.reason : undefined;
+        const reviewSystem = mathReviewSystem(await assembleSystem(policy, taskFrame, true)) + (capabilityNotice ? '\n本轮图示能力限制由程序单独显示在正文前。你的content从替代文字说明开始，不重复候选中有关绘图能力的整段限制，不声称创建/生成图文。' : ''), reviewTools = mathReviewTools(withRoute);
+        const messages: ModelMessage[] = [...context.messages, mathReviewData(studentText, draft)];
+        // One correction inside the review only. Never replay material tools or expose the draft on failure.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const estimate = modelInputTokens({ system: reviewSystem, messages, tools: reviewTools });
+          assertContextWindow(estimate, env().MODEL_OUTPUT_TOKENS, modelContextWindow());
+          const reviewCallId = await reserveRunModel({ runId, owner, counters, purpose: 'math_review', inputTokens: estimate, outputTokens: env().MODEL_OUTPUT_TOKENS });
+          const gate = createMathReviewGate(studentText), reviewStarted = Date.now();
+          const reviewTiming: ModelStepTiming = {};
+          const reviewed = await nextAgentStep({ purpose: 'math_review', allowInitialCheck, requireLearningFocus: withRoute, timing: reviewTiming, forceRespond: true, system: reviewSystem, messages, tools: reviewTools,
+            cacheKey: prefixCacheKey(conversation.userId, run.conversationId), abortSignal: controller.signal,
+            respondGate: (raw, final) => gate.validate(raw, final), ...publicStream });
+          settleModelRequest(counters, reviewCallId, reviewed.usage);
+          counters.calls.push({ purpose: 'math_review', model: env().LUMA_MODEL_ID, attempt: counters.modelRequests.math_review!,
+            durationMs: Date.now() - reviewStarted, timing: reviewTiming, inputTokens: reviewed.usage?.inputTokens ?? null,
+            outputTokens: reviewed.usage?.outputTokens ?? null, cachedInputTokens: reviewed.usage?.cachedInputTokens ?? null,
+            ...(reviewed.kind === 'issue' ? { error: `${reviewed.code}:${reviewed.message.slice(0, 500)}` } : {}) });
+          const accepted = validateReviewedLearning(gate.record, reviewed);
+          await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { counters: asJson(counters) } }));
+          controller.signal.throwIfAborted();
+          if (accepted && reviewed.kind === 'respond') {
+            mathVerification = gate.record;
+            // The reviewer cannot grant new material/solution permissions via a new plan.
+            step = { ...reviewed, plan: draft.plan,
+              // Route creation describes the main teaching goal, not a pass.
+              // Preserve it when the reply-only reviewer omits metadata; never
+              // inherit an unreviewed evaluation of a student's understanding.
+              learning: reviewed.learning ?? (draft.learning?.action === 'create' ? draft.learning : undefined) };
+            break;
+          }
+          noticeEmitted = false; await resetPartial();
+          if (reviewed.kind === 'issue' && !reviewed.code.startsWith('PROTOCOL')) {
+            await failRun(runId, reviewed.code, reviewed.message, reviewed.retryable, emit, owner);
+            return;
+          }
+          const protocolFailure = reviewed.kind === 'issue' && reviewed.code.startsWith('PROTOCOL');
+          if (attempt === 0 && (protocolFailure || reviewed.kind !== 'issue')) {
+            if (reviewed.kind === 'issue' && reviewed.rejectedCalls?.length) messages.push(assistantToolCallsMessage(reviewed.rejectedCalls),
+              toolResultsMessage(reviewed.rejectedCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName,
+                value: { ok: false, code: reviewed.code, message: reviewed.message, instruction: '此候选未发布。只修正具体错误并再次调用respond，不改变原题系数或学生当前学习焦点。' } }))));
+            messages.push(correctionMessage(reviewed.kind === 'issue' ? reviewed.message : '核验结论与学习评价不一致或未调用respond；只修正回复，不执行业务工具。'));
+            continue;
+          }
+          await failRun(runId, 'MATH_REVIEW', '这次还不能确认解答是否成立，已有题目和作答已保留；可以继续讨论具体一步。', true, emit, owner);
+          return;
+        }
+      }
+
+      // Capability feedback is a real server status, not model thinking. Keep it
+      // independent of the reviewer's wording rather than retrying a paid request
+      // just to copy an already saved limitation byte-for-byte.
+      if (capabilityNotice && step.kind === 'respond') step = { ...step,
+        content: [{ type: 'paragraph', text: capabilityNotice }, ...(step.content ?? [{ type: 'paragraph', text: step.text }])],
+        text: `${capabilityNotice}\n\n${step.text}` };
+
+      if (step.kind === 'plan' || (step.kind === 'respond' && step.plan)) {
+        if (step.kind === 'plan' && !planning) { await failRun(runId, 'PROTOCOL', '本轮目标已记录，不能重复规划', false, emit, owner); return; }
+        const plan = step.plan!;
+        const diagramIssue = validateDiagramPlan(taskFrame, plan);
+        if (diagramIssue) {
+          await resetPartial();
+          if (!correctionAllowed(counters)) { await failRun(runId, 'PROTOCOL', '这次图解暂未完成，原问题已保留；可以继续用文字讨论。', true, emit, owner); return; }
+          recordCorrection(counters); protocol.push(correctionMessage(diagramIssue.message));
+          await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { counters: asJson(counters), protocol: asJson(protocol) } }));
+          continue;
+        }
+        taskFrame.diagramSupport = plan.diagramSupport ?? taskFrame.diagramSupport;
+        taskFrame.contentProfile = plan.contentProfileId === 'math' ? MATH_PROFILE : UNCONFIGURED_PROFILE;
+        taskFrame.learningIntent = plan.learningIntent;
         const request = run.userMessageId ? await db.message.findUnique({ where: { id: run.userMessageId }, select: { content: true } }) : null;
         const requestText = textOf(request?.content);
         // A scope-confirmation button may continue an original explicit request, but never creates one.
         // Only the student's own words count: the button text and the recognized problem text are never a request.
         const studentWords = taskFrame.guidanceFirst && isScopeConfirmation(requestText) ? await loadStudentRequest(run.subjectRevisionId) : requestText;
-        const goals = policy.subjectConfirmed && taskFrame.contentProfile.id === 'math' ? selectTeachingGoals(taskFrame, step.plan.goals, studentWords) : [];
-        taskFrame.conditionCorrection ||= step.plan.conditionCorrection;
-        taskFrame.memoryCandidates = step.plan.memories;
+        const goals = policy.subjectConfirmed && taskFrame.contentProfile.id === 'math' ? selectTeachingGoals(taskFrame, plan.goals, studentWords) : [];
+        taskFrame.conditionCorrection = conditionCorrectionFromStudent(studentWords, plan);
+        taskFrame.memoryCandidates = plan.memories;
         taskFrame.planned = true; taskFrame.goals = taskFrame.conditionCorrection ? [] : goals;
-        taskFrame.solutionRequested = !taskFrame.conditionCorrection && policy.subjectConfirmed && solutionRequestedFromStudent(studentWords, step.plan);
+        taskFrame.solutionRequested = !taskFrame.conditionCorrection && policy.subjectConfirmed && solutionRequestedFromStudent(studentWords, plan);
         taskFrame.kind = goals.length ? 'material' : taskFrame.solutionRequested ? 'solution' : 'chat';
-        protocol.push(assistantToolCallsMessage(step.calls), toolResultsMessage([{ toolCallId: step.calls[0]!.toolCallId, toolName: 'planTurn',
+        if (step.kind === 'plan') protocol.push(assistantToolCallsMessage(step.calls), toolResultsMessage([{ toolCallId: step.calls[0]!.toolCallId, toolName: 'planTurn',
           value: { ok: true, contentProfile: taskFrame.contentProfile, learningIntent: taskFrame.learningIntent, goals: taskFrame.goals, solutionRequested: taskFrame.solutionRequested,
             lessonAdvice: '只有已核验学生请求/同意的lesson才可执行。若建议图解，请在正文询问并在respond.lessonOffer记录，等待学生决定；学生拒绝或只作答则继续引导。' } }]));
         await withActiveRun(runId, owner, async (tx) => {
@@ -294,17 +431,51 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
               operations: taskFrame.memoryCandidates.map((m) => ({ ...m, action: 'add' as const, source: 'student' as const })),
             });
           }
-          await tx.toolExecution.create({ data: { runId, decisionId: `${runId}:d${counters.decisions}`, toolCallId: step.calls[0]!.toolCallId,
+          await tx.toolExecution.create({ data: { runId, decisionId: `${runId}:d${counters.decisions}`, toolCallId: step.kind === 'plan' ? step.calls[0]!.toolCallId : `${runId}:inline-plan:${counters.decisions}`,
             tool: 'planTurn', batchOrder: 0, status: 'succeeded', resultRef: asJson({ contentProfile: taskFrame.contentProfile, learningIntent: taskFrame.learningIntent, goals, solutionRequested: taskFrame.solutionRequested }), durationMs: Date.now() - started } });
           await tx.agentRun.update({ where: { id: runId }, data: { taskFrame: asJson(taskFrame), protocol: asJson(protocol) } });
         });
-        continue;
+        if (step.kind === 'plan') continue;
+        Object.assign(policy, await buildPolicy({ conversationId: run.conversationId, subjectId: run.subjectId, action: taskFrame.action, solutionRequested: taskFrame.solutionRequested, focus: taskFrame.focus }));
       }
-      if (planning && step.kind !== 'issue') { await resetPartial(); await failRun(runId, 'PROTOCOL', '目标决策未完成，请重试', true, emit, owner); return; }
+      // Reading facts is allowed before classifying the new turn; it cannot grant material/answer permissions.
+      const readingBeforePlan = step.kind === 'tool_calls' && step.calls.length > 0 && step.calls.every((call) => call.toolName === 'readLearningContext');
+      if (planning && step.kind !== 'issue' && step.kind !== 'respond' && !readingBeforePlan) { await resetPartial(); await failRun(runId, 'PROTOCOL', '目标决策未完成，请重试', true, emit, owner); return; }
 
       if (step.kind === 'respond') {
+        if (!env().LUMA_MOCK_AGENT && policy.subjectConfirmed && taskFrame.contentProfile?.id === 'math'
+          && step.learning?.action === 'update' && step.learning.check?.action === 'evaluate'
+          && step.learning.check.evaluation === 'pass' && mathVerification?.studentVerdict !== 'correct') {
+          await resetPartial();
+          await failRun(runId, 'MATH_REVIEW', '目前的作答还不足以确认已经掌握，已有记录保留；可以继续解释你的依据。', true, emit, owner);
+          return;
+        }
+        if (taskFrame.backgroundMaterials && !taskFrame.conditionCorrection && taskFrame.readback?.status !== 'pending') {
+          const pending = taskFrame.goals.filter((g) => !g.startedJobId && !g.completedArtifactId && !g.failure);
+          if (pending.length) {
+            taskFrame.goals.forEach((g) => { g.background = true; });
+            await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { taskFrame: asJson(taskFrame) } }));
+            const materialPolicy = await buildPolicy({ conversationId: run.conversationId, subjectId: run.subjectId,
+              action: taskFrame.action, solutionRequested: taskFrame.solutionRequested, focus: taskFrame.focus });
+            const queued = await executeBatch({ userId: conversation.userId, conversationId: run.conversationId, runId, leaseOwner: owner, policy: materialPolicy, counters }, {
+              decisionId: `${runId}:delivery`, items: pending.map((g) => ({ toolCallId: `${runId}:delivery:${g.type}`,
+                toolName: g.type === 'lesson' ? 'createLesson' : 'createPractice',
+                input: g.type === 'lesson' ? { target: g.target ?? '围绕当前卡点讲解', ...(taskFrame.focus?.sectionId ? { sectionRef: taskFrame.focus.sectionId } : {}) }
+                  : { count: g.count ?? 2, difficulty: g.difficulty ?? 'basic' } })) });
+            if (queued.kind === 'waiting') {
+              markGoalsStarted(taskFrame, queued.jobs);
+              for (const job of queued.jobs) emit?.({ type: 'job.created', runId, jobId: job.jobId, artifactId: job.artifactId, artifactType: job.artifactType as 'lesson' | 'exercise_set' });
+            } else {
+              mergeGoalCompletions(taskFrame, queued.results);
+              for (const result of queued.results) if ((result.value as { ok?: boolean }).ok === false) {
+                const goal = taskFrame.goals.find((g) => g.type === (result.toolName === 'createLesson' ? 'lesson' : 'practice'));
+                if (goal) goal.failure = true;
+              }
+            }
+          }
+        }
         const requiresEvidence = taskFrame.conditionCorrection || taskFrame.readback?.status === 'pending';
-        const validation = requiresEvidence && step.learning ? { ok: false as const, message: '先回读/澄清或确认题干更正，不得同时保存学习路线或验证结果' } : validateReadback(taskFrame, step) ?? (requiresEvidence ? { ok: true as const } : validateLearningIntent(taskFrame, policy, step.learning) ?? await validateRespond(step.disposition, taskFrame));
+        const validation = validateDiagramReply(taskFrame, step.text) ?? (requiresEvidence && step.learning ? { ok: false as const, message: '先回读/澄清或确认题干更正，不得同时保存学习路线或验证结果' } : validateReadback(taskFrame, step) ?? (requiresEvidence ? { ok: true as const } : validateLearningIntent(taskFrame, policy, step.learning) ?? await validateRespond(step.disposition, taskFrame)));
         if (!validation.ok) {
           // finish 条件不满足：协议校正，有限次（§4.11）
           await resetPartial();
@@ -335,11 +506,23 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           }
         }
 
+        const inlineDiagrams: import('@luma/shared').Diagram[] = [];
+        for (const ref of step.diagramRefs ?? []) {
+          const artifact = await db.artifact.findFirst({ where: { id: ref.artifactId, version: ref.artifactVersion, type: 'lesson',
+            subjectRevisionId: policy.subjectRevisionId ?? '', conversationId: run.conversationId, publishStatus: 'published' } });
+          const origin = artifact?.jobId ? await db.generationJob.findUnique({ where: { id: artifact.jobId }, select: { payload: true } }) : null;
+          if (!artifact || !canReuseLesson(policy, origin?.payload)) continue;
+          const raw = (artifact.content as { lesson?: { diagrams?: Array<{ sectionId: string; content: unknown }> } }).lesson?.diagrams?.find((d) => d.sectionId === ref.sectionId)?.content;
+          const diagram = Diagram.safeParse(raw);
+          if (diagram.success) inlineDiagrams.push(await presentDiagram(diagram.data));
+        }
         const nextStatus = step.disposition === 'finish' ? 'completed' : 'waiting_user';
         let route: Awaited<ReturnType<typeof saveLearningUpdate>> = null;
         let completion: Awaited<ReturnType<typeof recordLearningCompletion>> = null;
         try { await withActiveRun(runId, owner, async (tx) => {
-          const data = { content: { blocks, ...(step.content ? { reply: step.content } : {}), focus: taskFrame.focus ?? {}, containsSolution: policy.allowSolution,
+          const data = { content: { blocks, ...(step.reasoningSummary ? { reasoningSummary: step.reasoningSummary } : partialThinking ? { reasoningSummary: partialThinking } : {}), ...(inlineDiagrams.length ? { inlineDiagrams } : {}), ...(step.content ? { reply: step.content } : {}), focus: taskFrame.focus ?? {}, containsSolution: policy.allowSolution,
+            ...(mathVerification ? { mathVerification } : {}),
+            ...(step.learningFocusNodeId ? { learningFocusNodeId: step.learningFocusNodeId } : {}),
             ...(policy.subjectConfirmed && step.lessonOffer ? { lessonOffer: step.lessonOffer } : {}),
             learningAssistance: policy.allowSolution ? 'solution' : step.assistance ?? 'explanation' } as Prisma.InputJsonValue, status: 'complete' as const };
           const savedMessage = partialMessageId ? await tx.message.update({ where: { id: partialMessageId }, data })
@@ -348,6 +531,9 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           if (run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') route = await saveLearningUpdate(tx, { revisionId: run.subjectRevisionId, conversationId: run.conversationId,
             userId: conversation.userId, runId, userMessageId: run.userMessageId, messageId: savedMessage.id,
             policy, profile: taskFrame.contentProfile ?? MATH_PROFILE, update: step.learning, assistance: step.assistance });
+          if (withRoute && run.subjectRevisionId && step.learning?.action !== 'create') {
+            assertReplyLearningFocus(route ?? await learningRouteView(tx, run.subjectRevisionId), step.learningFocusNodeId);
+          }
           if (run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') taskFrame.memoryWrite = await saveTeachingUpdate(tx, { revisionId: run.subjectRevisionId, userMessageId: run.userMessageId,
             messageId: savedMessage.id, policy, update: step.teaching,
             candidates: taskFrame.memoryCandidates?.map((m) => ({ ...m, action: 'add' as const, source: 'student' as const })) });
@@ -362,7 +548,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           await tx.agentRun.update({
             where: { id: runId },
             data: {
-              status: nextStatus, finishedAt: new Date(), counters: asJson(counters),
+              status: nextStatus, finishedAt: new Date(), counters: asJson({ ...counters, timing: { ...counters.timing, replyCompletedAt: Date.now() } }),
               usage: step.usage ? asJson(step.usage) : undefined, pendingBatch: Prisma.DbNull, waitingJobIds: [], taskFrame: asJson(taskFrame)
             },
           });
@@ -429,6 +615,9 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
       // issue：有限校正，不可恢复则失败终止（§4.12 handleModelIssue）
       if (correctionAllowed(counters)) {
         recordCorrection(counters);
+        if (step.rejectedCalls?.length) protocol.push(assistantToolCallsMessage(step.rejectedCalls),
+          toolResultsMessage(step.rejectedCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName,
+            value: { ok: false, code: step.code, message: step.message, instruction: '此候选未执行或保存；按字段错误修正后重新respond，不改变学生目标或编造状态。' } }))));
         protocol.push(correctionMessage(step.message));
         await withActiveRun(runId, owner, (tx) => tx.agentRun.update({
           where: { id: runId },
@@ -440,7 +629,9 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
       return;
     }
   } catch (err) {
-    if (err instanceof ModelBudgetError) {
+    if (err instanceof ApiError && err.code === 'MODEL_QUOTA') {
+      await failRun(runId, err.code, err.message, false, emit, owner);
+    } else if (err instanceof ModelBudgetError) {
       await failRun(runId, 'LIMIT', err.message, false, emit, owner);
     } else if (err instanceof CompactionError) {
       // Running out of room for verbatim facts is not fixed by retrying the model.
@@ -461,7 +652,9 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         controller.signal.aborted ? '本轮运行已停止或超时，可重试' : '运行异常，可重试', true, emit, owner);
     }
   } finally {
-    if (partialMessageId && partialText) await db.message.updateMany({ where: { id: partialMessageId, status: 'incomplete' }, data: { content: { blocks: [{ type: 'text', text: partialText }] } } });
+    if (partialMessageId && (partialText || partialThinking)) await db.message.updateMany({ where: { id: partialMessageId, status: 'incomplete' }, data: {
+      content: { blocks: [{ type: 'text', text: partialText }], ...(partialThinking ? { reasoningSummary: partialThinking } : {}) },
+    } });
     clearInterval(heartbeat);
     clearTimeout(timeout);
     signal?.removeEventListener('abort', onDisconnect);
@@ -491,7 +684,7 @@ export async function failRun(
     data: { status: 'failed', error: { code, message: studentMessage, retryable }, finishedAt: new Date() },
   });
   if (updated.count > 0) {
-    emit?.({ type: 'run.failed', runId, error: { code, message: studentMessage, retryable } });
+    emit?.({ type: 'run.failed', runId, error: { code, message: studentFailureMessage(code, studentMessage), retryable } });
   }
 }
 
@@ -515,7 +708,7 @@ async function validateRespond(
   taskFrame: TaskFrame,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (disposition === 'wait_user' && taskFrame.goals.some((g) => g.failure)) return { ok: true };
-  const uncompleted = taskFrame.goals.filter((g) => !g.completedArtifactId);
+  const uncompleted = taskFrame.goals.filter((g) => !g.completedArtifactId && !g.background);
   if (uncompleted.length > 0) {
     const name = (t: 'lesson' | 'practice' | 'summary_card') => (t === 'lesson' ? '图文讲义' : t === 'summary_card' ? '总结图卡' : '同类题组');
     return { ok: false, message: `respond.finish 前提不满足：${uncompleted.map((g) => name(g.type)).join('、')} 尚未完成（任务排队不是完成）。请等待工具结果，或改用 wait_user。` };

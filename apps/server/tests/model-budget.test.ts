@@ -77,3 +77,18 @@ test('请求数独立限制，非法估算或用量不能释放额度', () => {
   assert.equal(c.unknownUsageCalls, 1);
   assert.throws(() => reserveModelRequest(c, 'agent', NaN, 100, limits), /预留额度无效/);
 });
+
+
+test('默认累计用量只记账，不把多次小请求的总量当作一次上下文窗口', () => {
+  const c = initialCounters();
+  for (let i = 0; i < 8; i++) {
+    const call = reserveModelRequest(c, 'agent', 200000, 16000, { requests: 12, tokens: 0 });
+    settleModelRequest(c, call, { inputTokens: 180000, outputTokens: 12000 });
+  }
+  assert.equal(modelBudgetTotals(c).tokens, 1536000);
+  assert.equal(modelBudgetTotals(c).requests, 8);
+  reserveModelRequest(c, 'context_summary', 1000, 1000, { requests: 12, tokens: 0 });
+  assert.throws(() => reserveModelRequest(c, 'agent', 1, 1, { requests: 9, tokens: 0 }), ModelBudgetError);
+  assert.throws(() => reserveModelRequest(c, 'agent', 1, 1, { requests: 12, tokens: 1000000 }), ModelBudgetError,
+    '显式成本保护仍可独立启用');
+});

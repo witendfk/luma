@@ -85,7 +85,7 @@ test('同意引文逐字出自学生原话且至少 4 个字，或就是整条�
 
 test('解析权限只来自学生本轮原话里的逐字引文：模型自述、题干文字和按钮文案都不授权', () => {
   assert.equal(solutionRequestedFromStudent('直接告诉我答案吧', { solutionRequest: { quote: '直接告诉我答案吧' } }), true);
-  assert.equal(solutionRequestedFromStudent('这道题怎么解', { solutionRequest: { quote: '这道题怎么解' } }), true);
+  assert.equal(solutionRequestedFromStudent('这道题怎么解', { solutionRequest: { quote: '这道题怎么解' } }), false);
   assert.equal(solutionRequestedFromStudent('这道题怎么解', { solutionRequest: { quote: '怎么解' } }), false);
   assert.equal(solutionRequestedFromStudent('我还是没懂', { solutionRequest: { quote: '懂' } }), false);
   assert.equal(solutionRequestedFromStudent('还是没懂', { solutionRequest: { quote: '不懂' } }), false);
@@ -94,4 +94,65 @@ test('解析权限只来自学生本轮原话里的逐字引文：模型自述�
   assert.equal(solutionRequestedFromStudent('内容已核对，请继续解答我原来的问题', { solutionRequest: { quote: '继续解答' } }), false);
   for (const text of ['内容已核对，请继续解答我原来的问题', ' 范围已核对，请生成图文讲解 ']) assert.equal(isScopeConfirmation(text), true);
   assert.equal(isScopeConfirmation('内容已核对，另外请直接给答案'), false);
+});
+
+
+test('条件更正需本轮明确改题原话，提指数/正负号或说没懂不能中断教学', async () => {
+  const { conditionCorrectionFromStudent } = await import('../src/agent/teaching-entry');
+  for (const text of ['平方后中间那一项从哪里来，提示里的指数我没理解', '题目没改，我只是想弄明白正负号', '这步算错了，我想知道为什么']) {
+    assert.equal(conditionCorrectionFromStudent(text, { conditionCorrection: true, correctionQuote: text }), false);
+  }
+  const text = '我把题目指数写错了，应该是2x';
+  assert.equal(conditionCorrectionFromStudent(text, { conditionCorrection: true, correctionQuote: text }), true);
+  assert.equal(conditionCorrectionFromStudent(text, { conditionCorrection: true }), false);
+  assert.equal(conditionCorrectionFromStudent('我想学指数', { conditionCorrection: true, correctionQuote: text }), false);
+});
+
+test('图解能力判断与学生同意分离，超范围目标撤下且正文须先解释限制', async () => {
+  const { validateDiagramPlan, validateDiagramReply } = await import('../src/agent/teaching-entry');
+  const { DiagramSupport } = await import('../src/agent/graphic-support');
+  const requested = { ...first, goals: [{ ...explicit, consent: { kind: 'explicit' as const } }] };
+  assert.equal(validateDiagramPlan(requested, { goals: [] })?.ok, false);
+  const unsupported = { status: 'unsupported' as const, reason: '目前不能可靠绘制这个有理函数的曲线' };
+  const blocked = { ...requested, diagramSupport: unsupported };
+  assert.deepEqual(selectTeachingGoals(blocked, [], '请用图解释'), []);
+  assert.equal(lessonGenerationAllowed(blocked), false);
+  assert.equal(validateDiagramReply(blocked, '已经开始画图')?.ok, false);
+  assert.equal(validateDiagramReply(blocked, `${unsupported.reason}，我们先用定义判断。`), null);
+  const supported = { ...requested, diagramSupport: { status: 'supported' as const, kinds: ['square_area' as const], reason: '展示两块交叉面积' } };
+  assert.equal(validateDiagramPlan(supported, { goals: [] }), null);
+  assert.equal(lessonGenerationAllowed(supported), true);
+  assert.equal(taskFrameFrom(JSON.parse(JSON.stringify(blocked))).diagramSupport?.status, 'unsupported');
+  assert.equal(DiagramSupport.safeParse({ status: 'supported', kinds: ['rational_curve'], reason: '自造能力' }).success, false);
+});
+
+test('实际执行器在图示范围未知或不支持时拒绝排队，工具参数不能覆盖已保存的不支持结论', async (t) => {
+  const { executeBatch } = await import('../src/agent/tool-executor');
+  const { db } = await import('../src/lib/db');
+  const { replaceMethod } = await import('./helpers/mock');
+  const { initialCounters } = await import('../src/agent/limits');
+  let frame: TaskFrame = { ...first, goals: [{ ...explicit, consent: { kind: 'explicit' } }] };
+  replaceMethod(t, db.agentRun, 'findUniqueOrThrow', async () => ({ taskFrame: frame }));
+  replaceMethod(t, db.toolExecution, 'findUnique', async () => null);
+  replaceMethod(t, db.toolExecution, 'updateMany', async () => ({ count: 1 }));
+  replaceMethod(t, db.generationJob, 'create', async () => { assert.fail('Unsupported diagram created a job'); });
+  const policy: TurnPolicy = { subjectId: 's', subjectRevisionId: 'r', subjectConfirmed: true, stage: 'guiding', allowedTools: ['createLesson'], allowSolution: false, answerPermission: false, focus: {} };
+  for (const assessment of [undefined, { status: 'unsupported' as const, reason: '无法绘制所需有理函数' }]) {
+    frame = { ...frame, diagramSupport: assessment };
+    const result = await executeBatch({ userId: 'u', conversationId: 'c', runId: 'run', leaseOwner: 'owner', policy, counters: initialCounters() }, {
+      decisionId: 'd', items: [{ toolCallId: 'call', toolName: 'createLesson', input: { target: '有理函数曲线', ...(assessment ? { diagramSupport: { status: 'supported', kinds: ['geometry'], reason: '试图覆盖' } } : {}) } }],
+    });
+    assert.equal(result.kind, 'results');
+    if (result.kind === 'results') assert.equal((result.results[0]!.value as any).code, 'UNSUPPORTED_DIAGRAM');
+  }
+});
+
+test('有逐字引文仍须明确索要解析；验证理解、一般求助、拒绝与撤回不能授权答案', () => {
+  for (const text of ['用没讲过的新题确认我是否理解', '我想系统学习比较端点的方法', '这道题怎么解', '不要直接给我答案', '我不想看完整解析', '先给我完整答案，还是不要答案了']) {
+    assert.equal(solutionRequestedFromStudent(text, { solutionRequest: { quote: text } }), false, text);
+  }
+  for (const text of ['请给我完整解析', '直接把最终答案告诉我', '答案到底是多少？', '先不用图，请给我完整解答', '不需要先提示，直接给答案']) {
+    assert.equal(solutionRequestedFromStudent(text, { solutionRequest: { quote: text } }), true, text);
+  }
+  assert.equal(solutionRequestedFromStudent('我不想看完整解析', { solutionRequest: { quote: '完整解析' } }), false);
 });
