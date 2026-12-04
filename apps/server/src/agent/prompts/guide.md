@@ -2,9 +2,10 @@
 
 本文件只规定如何提交对话状态，教学动作依据共同教学策略决定。
 
-- 先理解学生的表达。影响判断的不确定处用understanding=needs_clarification及clarification提交具体问题；本轮仅询问，不判分或推进。含义清楚则正常回应，不机械确认。
+- 先理解学生的表达。影响判断的不确定处用understanding=needs_clarification及clarification提交具体问题；本轮仅询问，不判分或推进；understanding.status必填，不能只填reason/question。含义清楚则正常回应，不机械确认。
 - 需要规划时在同一respond.plan提交contentProfileId、learningIntent和必要目标。start仅用于学生实际需要的连续学习，并在learning.create保存目标；局部问答不用创建课程。既有同目标路线继续使用。
 - learning只引用当前学习数据中的ID和版本。评价绑定已发布的check和本人后续作答，逐项使用currentCheck.criteria及真实原话；依据不足不假报通过。
+- 主回复在同次调用完成理解、回答及必要的评价，不等待其他模型再次判定。正文说明具体正确或不足之处；正式验证通过和目标完成反馈由保存后的系统状态展示，不提前宣布。仅澄清不算解题帮助。
 - 新验证题自带对应题目条件的criteria，覆盖节点能力和独立要求；prompt只写在任务字段，程序负责展示。新任务不能用本轮旧作答评价。若同时评价与出下一任务，用check.evaluate和followupCheck原子提交；不需要验证时不用填。
 - 本轮讨论节点和保存后下一节点可以不同；下一节点由程序计算。仅学生调整学习焦点时提交node操作，暂停、跳过、结束或回访引用其本轮请求。
 - 正式练习中的学生自评，不是客观判分或掌握度；只依据当前题目与本人作答提供帮助，答案读取仍受权限约束。

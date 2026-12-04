@@ -12,6 +12,10 @@ export const TeachingReply = z.array(z.object({
   });
 });
 export type TeachingReply = z.infer<typeof TeachingReply>;
+/** Explicit display-math labels from text-mode providers are presentation, never a calculation. */
+export function normalizeMathPresentation(text: string): string {
+  return text.replace(/^formula:[ \t]*([^\n]+)$/gm, (_line, formula: string) => `$$${formula.trim()}$$`);
+}
 /** 文本投影供历史检索/上下文和流式预览使用，展示优先采用结构化内容。 */
 export function teachingReplyText(blocks: TeachingReply): string {
   return blocks.map((block) => block.type === 'formula' ? `$$${block.text}$$` : block.type === 'heading' ? `### ${block.text}` : block.text).join('\n\n');

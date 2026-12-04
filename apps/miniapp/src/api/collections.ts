@@ -3,7 +3,7 @@ import { request } from '@/utils/request';
 import { queryString } from '@/utils/query';
 export type { CollectionView, CollectionDetail };
 export interface CollectionQuery {
-  view?: 'all' | 'question' | 'knowledge' | 'lesson' | 'practice';
+  view?: 'all' | 'question' | 'knowledge' | 'lesson' | 'practice' | 'summary_card';
   keyword?: string; reviewStatus?: ReviewStatus; cursor?: string; limit?: number;
 }
 export function listCollections(query: CollectionQuery = {}): Promise<{ items: CollectionView[]; total: number; nextCursor: string | null }> {

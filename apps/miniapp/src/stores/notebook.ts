@@ -5,10 +5,10 @@ import { getToken, onSessionCleared, sessionVersion } from '@/utils/token';
 
 export const useNotebookStore = defineStore('notebook', () => {
   const items = ref<CollectionView[]>([]), total = ref(0), nextCursor = ref<string | null>(null);
-  const keyword = ref(''), view = ref<'question' | 'lesson' | 'practice'>('question'), status = ref<'all' | 'to_review' | 'reviewed'>('all');
+  const keyword = ref(''), view = ref<'all' | 'lesson' | 'practice' | 'summary_card'>('all'), status = ref<'all' | 'to_review' | 'reviewed'>('all');
   const loading = ref(false), error = ref(''), loaded = ref(false);
   let epoch = 0;
-  function reset(): void { epoch++; items.value = []; total.value = 0; nextCursor.value = null; keyword.value = ''; view.value = 'question'; status.value = 'all'; loading.value = false; error.value = ''; loaded.value = false; }
+  function reset(): void { epoch++; items.value = []; total.value = 0; nextCursor.value = null; keyword.value = ''; view.value = 'all'; status.value = 'all'; loading.value = false; error.value = ''; loaded.value = false; }
   onScopeDispose(onSessionCleared(reset));
   async function load(more = false): Promise<void> {
     if (!getToken() || (more && (loading.value || !nextCursor.value))) return;
@@ -17,7 +17,7 @@ export const useNotebookStore = defineStore('notebook', () => {
     loading.value = true; error.value = '';
     if (!more) { items.value = []; nextCursor.value = null; loaded.value = false; }
     try {
-      const result = await listCollections({ view: view.value === 'question' ? 'all' : view.value, keyword: keyword.value.trim(), reviewStatus: status.value === 'all' ? undefined : status.value, cursor: more ? nextCursor.value! : undefined });
+      const result = await listCollections({ view: view.value, keyword: keyword.value.trim(), reviewStatus: status.value === 'all' ? undefined : status.value, cursor: more ? nextCursor.value! : undefined });
       if (!current()) return;
       const rows = more ? [...items.value, ...result.items] : result.items;
       items.value = rows.filter((row, i) => rows.findIndex((r) => r.subjectId === row.subjectId) === i);

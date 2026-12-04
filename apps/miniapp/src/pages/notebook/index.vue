@@ -6,8 +6,8 @@ import { studyPreview } from '@/utils/study-content';
 import { getToken } from '@/utils/token';
 import { useNotebookStore } from '@/stores/notebook';
 const notebook = useNotebookStore();
-const views = [{ id: 'question' as const, label: '错题' }, { id: 'lesson' as const, label: '讲解' }, { id: 'practice' as const, label: '练习' }];
-const states = [{ id: 'all' as const, label: '全部' }, { id: 'to_review' as const, label: '待复习' }, { id: 'reviewed' as const, label: '已复习' }];
+const views = [{ id: 'all' as const, label: '全部' }, { id: 'lesson' as const, label: '讲解' }, { id: 'practice' as const, label: '练习' }, { id: 'summary_card' as const, label: '手记' }];
+const states = [{ id: 'all' as const, label: '全部状态' }, { id: 'to_review' as const, label: '待复习' }, { id: 'reviewed' as const, label: '已复习' }];
 let timer: ReturnType<typeof setTimeout> | undefined, visible = false;
 onShow(() => { visible = true; if (!getToken()) { uni.reLaunch({ url: '/pages/login/index' }); return; } clearTimeout(timer); void notebook.load(); });
 onHide(() => { visible = false; clearTimeout(timer); });
@@ -31,7 +31,7 @@ function clear(): void { notebook.keyword = ''; notebook.status = 'all'; }
         <view v-else-if="notebook.loading && !notebook.items.length" class="empty"><text>正在找回学习记录…</text></view>
         <view v-else-if="notebook.loaded && !notebook.total" class="empty"><LumaIcon name="bookmark" :size="28" /><text>把值得回看的内容留在这里</text><text class="empty-note">在对话、讲解或练习中保存学习记录，<br />就能回来继续阅读和练习。</text><button class="quiet empty-action" @tap="goHome">去学习对话</button></view>
         <view v-else-if="notebook.loaded && !notebook.items.length" class="empty"><text>暂时没有匹配的记录</text><text class="empty-note">试试其他关键词，或切换查看视角。</text><button class="quiet empty-action" @tap="clear">清除搜索与复习筛选</button></view>
-        <button v-for="item in notebook.items" :key="item.subjectId" class="quiet record" @tap="open(item.subjectId)"><view class="record-meta"><text>{{ item.type === 'knowledge' ? '知识点记录' : '错题记录' }}</text><text :class="{ reviewed: item.reviewStatus === 'reviewed' }">{{ item.reviewStatus === 'reviewed' ? '已复习' : '待复习' }}</text></view><text class="record-title">{{ studyPreview(item.title) }}</text><view class="record-bottom"><text>{{ item.tags.join(' · ') || '按自己的节奏回看' }}</text><view class="materials"><LumaIcon v-if="item.hasLesson" name="book" :size="14" /><LumaIcon v-if="item.hasPractice" name="practice" :size="14" /></view></view></button>
+        <button v-for="item in notebook.items" :key="item.subjectId" class="quiet record" @tap="open(item.subjectId)"><view class="record-meta"><text>{{ item.type === 'knowledge' ? '知识点记录' : '错题记录' }}</text><text :class="{ reviewed: item.reviewStatus === 'reviewed' }">{{ item.reviewStatus === 'reviewed' ? '已复习' : '待复习' }}</text></view><text class="record-title">{{ studyPreview(item.title) }}</text><view class="record-bottom"><text>{{ item.tags.join(' · ') || '按自己的节奏回看' }}</text><view class="materials"><LumaIcon v-if="item.hasLesson" name="book" :size="14" /><LumaIcon v-if="item.hasSummary" name="bookmark" :size="14" /><LumaIcon v-if="item.hasPractice" name="practice" :size="14" /></view></view></button>
         <button v-if="notebook.nextCursor && !notebook.error" class="quiet empty-action more" :disabled="notebook.loading" @tap="notebook.load(true)">{{ notebook.loading ? '加载中…' : '查看更多' }}</button>
       </view>
     </scroll-view>

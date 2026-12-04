@@ -26,11 +26,13 @@ test('平方展开的两份交叉项用四块面积表达，不允许同变量�
   assert.throws(() => graphicSvg(TeachingGraphic.parse({ kind: 'square_area', aLabel: 'a', bLabel: 'a', caption: '错误' })), /变量名必须不同/);
 });
 
-test('图文结构可随问题变化，但区间题不接受缺少实际区间的旧抛物线', () => {
+test('图型按已确认目标选择，原文关键词不强制图型；图元参数仍校验', () => {
   const lesson = { title: '为什么考察区间边界', sections: [{ id: 'trend', heading: '先看区间内的走势', body: '观察先降后升。' }, { id: 'edge', heading: '再比较两端', body: '两侧的端点都有可能较高。' }],
     diagrams: [{ sectionId: 'trend', content: { title: '区间中的曲线', graphic: curve, steps: [{ label: '先看', detail: '找区间边界' }, { label: '再看', detail: '比较走势' }] } }] };
   assert.equal(parseLesson(JSON.stringify(lesson)).sections.length, 2);
-  assert.throws(() => parseLesson(JSON.stringify(lesson), '在区间[-1,3]求最大值和最小值'), /实际区间/);
+  assert.doesNotThrow(() => parseLesson(JSON.stringify(lesson), '解释这条函数曲线，不需要平方展开的面积解释'));
+  assert.doesNotThrow(() => parseLesson(JSON.stringify(lesson), '不是离散输入集合，请画连续函数图像'));
+  assert.throws(() => parseLesson(JSON.stringify({ ...lesson, diagrams: [{...lesson.diagrams[0], content: {...lesson.diagrams[0]!.content, graphic: {...curve, a: 0}}}] })));
   lesson.diagrams[0]!.content.graphic = { ...curve, interval: { min: -1, max: 3, leftClosed: true, rightClosed: true } } as typeof curve;
   assert.equal(parseLesson(JSON.stringify(lesson), '在区间[-1,3]求最大值和最小值').sections.length, 2);
 });

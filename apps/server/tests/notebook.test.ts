@@ -20,7 +20,8 @@ test('真实错题本store：组合筛选、分页去重、失败保留与账号
     await store.load();
     assert.equal(calls[0].keyword, '间隔'); assert.equal(calls[0].view, 'practice'); assert.equal(calls[0].reviewStatus, 'reviewed');
     await store.load(true); assert.equal(store.items.length, 2); assert.equal(store.nextCursor, null);
-    store.view = 'question'; await store.load(); assert.equal(calls.at(-1).view, 'all', '基础视角包括知识点收藏');
+    store.view = 'all'; await store.load(); assert.equal(calls.at(-1).view, 'all', '基础视角包括知识点收藏');
+    store.view = 'summary_card'; await store.load(); assert.equal(calls.at(-1).view, 'summary_card', '手记筛选沿用服务端真实材料归属');
     fail = true; await store.load(true); assert.equal(store.items.length, 1); assert.equal(store.error, '网络失败');
     fail = false; store.keyword = 'delay'; const pending = store.load();
     sandbox.load('@/utils/token').clearToken();

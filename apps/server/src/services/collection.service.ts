@@ -14,18 +14,18 @@ function present<T extends { subject: { revisions: Array<{ type: string; content
   const { subject, ...row } = entry;
   const revision = subject.revisions[0];
   const text = (revision?.content as { text?: string } | undefined)?.text ?? '';
-  return { ...row, title: text || '学习记录', text, tags: revision?.tags ?? [], type: revision?.type ?? 'question', hasLesson: kinds.includes('lesson'), hasPractice: kinds.includes('exercise_set') };
+  return { ...row, title: text || '学习记录', text, tags: revision?.tags ?? [], type: revision?.type ?? 'question', hasLesson: kinds.includes('lesson'), hasPractice: kinds.includes('exercise_set'), hasSummary: kinds.includes('summary_card') };
 }
 export const collectionService = {
-  async list(userId: string, query: { keyword?: string; reviewStatus?: 'to_review' | 'reviewed'; cursor?: string; limit: number; view?: 'all' | 'question' | 'knowledge' | 'lesson' | 'practice' }) {
+  async list(userId: string, query: { keyword?: string; reviewStatus?: 'to_review' | 'reviewed'; cursor?: string; limit: number; view?: 'all' | 'question' | 'knowledge' | 'lesson' | 'practice' | 'summary_card' }) {
     // Filter the latest revision before pagination; never let an old question text match a revised object.
     const word = query.keyword?.trim();
     const pattern = `%${word?.replace(/[\\%_]/g, '\\$&')}%`;
     const clauses = [Prisma.sql`e."userId" = ${userId} AND e."removedAt" IS NULL`];
     if (query.reviewStatus) clauses.push(Prisma.sql`e."reviewStatus"::text = ${query.reviewStatus}`);
     if (query.view === 'question' || query.view === 'knowledge') clauses.push(Prisma.sql`r.type::text = ${query.view}`);
-    if (query.view === 'lesson' || query.view === 'practice') {
-      const type = query.view === 'lesson' ? 'lesson' : 'exercise_set';
+    if (query.view === 'lesson' || query.view === 'practice' || query.view === 'summary_card') {
+      const type = query.view === 'practice' ? 'exercise_set' : query.view;
       clauses.push(Prisma.sql`EXISTS (SELECT 1 FROM "Artifact" a JOIN "SubjectRevision" ar ON ar.id = a."subjectRevisionId" WHERE ar."subjectId" = e."subjectId" AND a.type::text = ${type} AND a."publishStatus"::text = 'published')`);
     }
     if (word) clauses.push(Prisma.sql`(r.content->>'text' ILIKE ${pattern} OR EXISTS (SELECT 1 FROM unnest(r.tags) t WHERE t ILIKE ${pattern}))`);

@@ -174,7 +174,7 @@ export interface CollectionView {
   id: string; conversationId: string; subjectId: string; title: string; text: string;
   type: 'question' | 'knowledge'; tags: string[]; note: string | null;
   reviewStatus: 'to_review' | 'reviewed'; collectedAt: string; removedAt: string | null;
-  hasLesson: boolean; hasPractice: boolean;
+  hasLesson: boolean; hasPractice: boolean; hasSummary?: boolean;
 }
 export interface CollectionMaterial {
   id: string; type: 'lesson' | 'exercise_set' | 'summary_card'; title: string; version: number;

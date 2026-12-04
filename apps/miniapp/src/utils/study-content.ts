@@ -1,5 +1,20 @@
 import type { RichNode } from '@luma/shared';
 
+/** Only complete math spans may be sent to the renderer while the rest is still arriving. */
+export function completedMathPrefix(text: string): string {
+  let end = 0;
+  for (let i = 0; i < text.length; i++) {
+    const opening = text.startsWith('$$', i) ? '$$' : text.startsWith('\\[', i) ? '\\['
+      : text.startsWith('\\(', i) ? '\\(' : text[i] === '$' && text[i - 1] !== '\\' ? '$' : null;
+    if (!opening) continue;
+    const closing = opening === '\\[' ? '\\]' : opening === '\\(' ? '\\)' : opening;
+    const at = text.indexOf(closing, i + opening.length);
+    if (at < 0) break;
+    end = at + closing.length; i = end - 1;
+  }
+  return text.slice(0, end);
+}
+
 /** 单行标题只作索引；复杂公式留在正文完整排版，不泄漏LaTeX命令。 */
 export function studyPreview(text: string): string {
   const sub = '₀₁₂₃₄₅₆₇₈₉', sup = '⁰¹²³⁴⁵⁶⁷⁸⁹';

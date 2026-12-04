@@ -3,6 +3,7 @@ import test from 'node:test';
 import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai/test';
 import { nextAgentStep, type ModelStepTiming } from '../src/lib/model';
 import { nativeToolSet } from '../src/agent/tools';
+import { learningReplyText } from '../src/agent/learning-reply';
 import { parseReview } from '../src/jobs/review';
 import { partialRespondSummary, partialRespondText } from '../src/agent/respond-stream';
 
@@ -149,7 +150,7 @@ test('复核只接受真实布尔值，字符串 false 或缺字段均拒绝', (
   assert.throws(() => parseReview('{}'));
 });
 
-test('短验证只有一个来源，程序追加到流式正文并保留正式状态，避免逐字重复校验失败', async () => {
+test('短验证只有一个来源，模型阶段不提前发布，保存成功后才追加题干', async () => {
   const prompt = '比较g(x)=(x+1)^2在区间[-4,0]上的两个端点，并说明理由。';
   const learning = { action: 'create', goal: '根据距离比较函数值', goalQuote: '换一道题考考我',
     nodes: [{ key: 'n', objective: '能按距离比较端点', criteria: [{ id: 'c', description: '能给出距离与大小的理由' }] }],
@@ -158,7 +159,7 @@ test('短验证只有一个来源，程序追加到流式正文并保留正式�
   const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: '试试一个新的例子。' }], learning } }], 1),
     system: 'test', messages: [{ role: 'user', content: '换一道题考考我' }], tools: nativeToolSet(), purpose: 'test', onText: async (s) => { visible += s; } });
   assert.equal(step.kind, 'respond');
-  if (step.kind === 'respond') { assert.ok(step.text.includes(prompt)); assert.equal(step.text, visible); assert.equal(step.text.split(prompt).length, 2); }
+  if (step.kind === 'respond') { assert.equal(step.text, '试试一个新的例子。'); assert.equal(step.text, visible); assert.equal(learningReplyText(step.text, step.learning).split(prompt).length, 2); }
   let firstVisible='';
   const first=await nextAgentStep({model:modelFor([{toolName:'respond',input:{disposition:'wait_user',content:[{type:'paragraph',text:'先完成当前原题的判断。'}],learning}}],1),system:'test',messages:[{role:'user',content:'先教我这道原题'}],tools:nativeToolSet(),purpose:'test',allowInitialCheck:false,onText:async d=>{firstVisible+=d;}});
   assert.equal(first.kind,'respond');

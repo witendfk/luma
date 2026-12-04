@@ -306,3 +306,7 @@ RunCounters.timing区分firstTeachingEmittedAt/firstTeachingMs与replyCompletedA
 首次自动召回从本人最近20条路线按当前目标的保守词项重合排序至多5条；明确主题的接续仍按相关性筛选，仅无主题的“继续上次没学完的内容”保留最近候选供澄清。候选标注candidate_only，词项检索可能漏同义表达，不能冒充语义证明；显式`readLearningContext(ref=prior_learning,query)`仍可按目标搜索。新会话明确接续通用方法且实际加载到相关路线时，readback可记录read及sourceRouteIds，不要求再搜索当前空会话；原话、具体条件、更正、第二种方法等仍须精确回读/澄清。只读取method/difficulty/open_question，不将旧题request升级为新题偏好。`readLearningContext(ref=prior_learning)`只查询本人其他版本的近期路线与无答案的通用讲法/卡点，historicalStatus明确是历史证据，不传旧题条件或答案权限。证据包在SQL按当前范围和权限过滤后再裁剪一般记录；相关conflicted单独保护，不先用其他范围的新记录挤掉。
 
 题组读取和练习轮次投影的答案隔离同时包含purpose：提交前返回空字符串，答案解析按原规则隐藏；提交后的自评/回顾才开放训练目的。手记材料与images/0读取共用summaryCardImageReady：published归属守卫之外，须有imageKey，且reviewed=true或受支持新旧engine及validation=local。新engine不得只更新worker而遗漏两个读取入口。
+
+### 学习记录保存恢复
+
+`POST /api/runs/:id/learning-record`仅重试原运行保留的pendingLearning候选；不新建运行、不调用模型。持会话锁校验所有者、无活动运行、对象版本及原评价依据，沿用saveLearningReply和完成事件事务；已保存重试幂等。过时或无效候选返回冲突，原文保持。消息content.learningRecord投影pending/saved和retryable，不向客户端暴露候选评分参数。收藏查询view支持summary_card，列表hasSummary表示已发布手记。

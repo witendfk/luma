@@ -4,6 +4,8 @@ import { UI_MOCK } from '@/config';
 import { request } from '@/utils/request';
 import { queryString } from '@/utils/query';
 
+export const retryLearningRecord = (runId: string) => request({ method: 'POST', path: `/api/runs/${encodeURIComponent(runId)}/learning-record` });
+
 /** 会话与消息接口（FR-02 / FR-10） */
 
 export interface MessageView {

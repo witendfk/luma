@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai/test';
 import { nextAgentStep } from '../src/lib/model';
-import { mathDraftTools } from '../src/agent/math-review';
+import { teachingReplyTools } from '../src/agent/teaching-reply';
 import { nativeToolSet } from '../src/agent/tools';
-import { criticalReply, serviceHelpSystem, serviceHelpText } from '../src/agent/reply-policy';
+import { serviceHelpSystem, serviceHelpText } from '../src/agent/reply-policy';
 
 const frame = { kind: 'chat' as const, goals: [] };
 const content = (text: string) => ({ blocks: [{ type: 'text', text }] });
@@ -21,14 +21,6 @@ test('服务问答须整条命中封闭语法；混入数学/材料/指令及带
   assert.equal(serviceHelpText(content('你好'), { ...frame, focus: { attemptId: 'a' } }), null);
   assert.equal(serviceHelpText(content('你好'), { ...frame, goals: [{ type: 'lesson' }] }), null);
   assert.ok(serviceHelpSystem('verified-model').includes('verified-model'));
-});
-
-test('需要核对的行为取决于回复语义与实际评价操作，不依赖题目关键词', () => {
-  for (const intent of ['guidance','explanation','assessment','solution','new_exercise']) {
-    const reply = {kind:'respond',disposition:'wait_user',text:'正文',refs:[],replyIntent:intent} as any;
-    assert.equal(criticalReply(reply),['assessment','solution','new_exercise'].includes(intent));
-  }
-  assert.equal(criticalReply({kind:'respond',disposition:'wait_user',text:'正文',refs:[],learning:{action:'update',check:{action:'evaluate'}}} as any),true);
 });
 
 function structuredModel(input: object) {
@@ -75,7 +67,7 @@ test('教学行为不再成为正文流式硬门槛，等待理解元数据后�
   for (const intent of ['explanation','assessment'] as const) {
     let visible='';
     const step=await nextAgentStep({model:structuredModel({understanding:{status:'clear'},replyIntent:intent,disposition:'wait_user',content:[{type:'paragraph',text:'正常教学正文'}]}),
-      system:'test',messages:[{role:'user',content:'请帮助我理解'}],tools:mathDraftTools(nativeToolSet()),purpose:'agent',requireReplyIntent:true,understandBeforeReply:true,onText:async d=>{visible+=d;}});
+      system:'test',messages:[{role:'user',content:'请帮助我理解'}],tools:teachingReplyTools(nativeToolSet()),purpose:'agent',requireReplyIntent:true,understandBeforeReply:true,onText:async d=>{visible+=d;}});
     assert.equal(step.kind,'respond');assert.equal(visible,'正常教学正文');
   }
 });

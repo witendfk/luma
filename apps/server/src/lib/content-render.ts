@@ -5,7 +5,7 @@ import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js';
 import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js';
 import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js';
 import sharp from 'sharp';
-import { teachingReplyText, type TeachingReply, type ContentBlock, type RichNode } from '@luma/shared';
+import { normalizeMathPresentation, teachingReplyText, type TeachingReply, type ContentBlock, type RichNode } from '@luma/shared';
 import { ResultCache } from './result-cache';
 
 const adaptor = liteAdaptor();
@@ -47,6 +47,7 @@ async function inline(text: string): Promise<RichNode[]> {
 }
 export async function renderContent(text: string, reply?: TeachingReply): Promise<ContentBlock[]> {
   if (reply) text = teachingReplyText(reply);
+  text = normalizeMathPresentation(text);
   const parts = text.split(/(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\])/g).filter(Boolean);
   const blocks: ContentBlock[] = [];
   for (const part of parts) {

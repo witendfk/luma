@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AgentStep } from '../lib/model';
+import { partialJsonField, stringAt } from './respond-stream';
 
 /** The model declares understanding before grading, without an extra model call. */
 export const AnswerUnderstanding = z.discriminatedUnion('status', [
@@ -9,23 +10,34 @@ export const AnswerUnderstanding = z.discriminatedUnion('status', [
 ]);
 export type AnswerUnderstanding = z.infer<typeof AnswerUnderstanding>;
 
-/** Read only the first top-level metadata object, never a matching string in prose. */
+/** Read the top-level metadata object in any key order, never a matching string in prose. */
 export function readUnderstanding(raw: string): AnswerUnderstanding | undefined {
-  const prefix = /^\s*\{\s*"understanding"\s*:\s*/.exec(raw);
-  if (!prefix || raw[prefix[0].length] !== '{') return undefined;
-  const start = prefix[0].length;
-  let depth = 0, quoted = false, escaped = false;
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (quoted) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quoted = false; continue; }
-    if (ch === '"') quoted = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) {
-      try { const result = AnswerUnderstanding.safeParse(JSON.parse(raw.slice(start, i + 1))); return result.success ? result.data : undefined; }
-      catch { return undefined; }
-    }
+  const field = partialJsonField(raw, 'understanding');
+  if (!field?.complete) return undefined;
+  try { return normalizeUnderstanding(JSON.parse(field.raw)); }
+  catch { return undefined; }
+}
+
+/** A fully specified clarification remains a clarification if only its redundant status was omitted. */
+export function normalizeUnderstanding(value: unknown): AnswerUnderstanding | undefined {
+  const parsed = AnswerUnderstanding.safeParse(value);
+  if (parsed.success) return parsed.data;
+  if (value && typeof value === 'object' && !('status' in value)) {
+    const clarification = AnswerUnderstanding.safeParse({ ...value, status: 'needs_clarification' });
+    if (clarification.success) return clarification.data;
   }
   return undefined;
+}
+
+/** A clarification question can stream as soon as its status is known, before the string closes. */
+export function partialClarificationQuestion(raw: string): string | null {
+  const understanding = partialJsonField(raw, 'understanding');
+  if (!understanding) return null;
+  const status = partialJsonField(understanding.raw, 'status');
+  if (!status?.complete) return null;
+  try { if (JSON.parse(status.raw) !== 'needs_clarification') return null; } catch { return null; }
+  const question = partialJsonField(understanding.raw, 'question');
+  return question ? stringAt(question.raw, 0)?.value ?? null : null;
 }
 
 export function isAnswerClarification(reply: Extract<AgentStep, { kind: 'respond' }>): boolean {

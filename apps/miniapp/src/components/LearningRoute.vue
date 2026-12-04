@@ -29,7 +29,7 @@ watch(() => props.route.id, () => { expanded.value = false; });
         <button class="route-action" v-if="current && route.status === 'active'" :disabled="disabled" @tap="emit('action', 'skip', current.id)">先跳过这一步</button>
         <button class="route-action" v-if="current && route.status === 'active'" :disabled="disabled" @tap="emit('continue', current.objective)">接着学</button>
       </view>
-      <text class="route-note">跳过不代表已掌握，随时可以回来继续。</text>
+      <text class="route-note">这里记录独立验证的进度；讨论中答对一步不等于全部通过。跳过后随时可以回来继续。</text>
     </view>
   </view>
 </template>

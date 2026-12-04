@@ -12,7 +12,7 @@ import { LessonSource, applyLessonPatch } from './lesson-revision';
 import { ZodError } from 'zod';
 import { DiagramSupport } from '../agent/graphic-support';
 
-export function parseLesson(raw: string, subjectText = ''): Lesson {
+export function parseLesson(raw: string, _subjectText = ''): Lesson {
   const lesson = Lesson.parse(extractJson(raw));
   for (const [i, { content }] of lesson.diagrams.entries()) {
     try {
@@ -24,18 +24,6 @@ export function parseLesson(raw: string, subjectText = ''): Lesson {
     }
     delete content.figure;
     delete content.figureError;
-  }
-  const interval = subjectText.replace(/\\left|\\right/g, '').match(/区间\s*([[(])\s*(-?\d+(?:\.\d+)?)\s*[,，]\s*(-?\d+(?:\.\d+)?)\s*([\])])/u);
-  const graphics = lesson.diagrams.map((d) => d.content.graphic);
-  if (interval && /最[大小]值|最值/.test(subjectText) && !graphics.some((g) => g?.kind === 'quadratic' && g.interval &&
-    g.interval.min === Number(interval[2]) && g.interval.max === Number(interval[3]) && g.interval.leftClosed === (interval[1] === '[') && g.interval.rightClosed === (interval[4] === ']'))) {
-    throw new ZodError([{ code: 'custom', path: ['diagrams'], message: '区间最值图必须含题目实际区间和正确开闭端点；quadratic.interval与题干保持一致，不能仅画顶点' }]);
-  }
-  if (/交叉项|平方.{0,6}展开/.test(subjectText) && !graphics.some((g) => g?.kind === 'square_area')) {
-    throw new ZodError([{ code: 'custom', path: ['diagrams'], message: '平方展开的交叉项须用square_area表示两块交叉面积，不能用任意数值操作链或抛物线替代' }]);
-  }
-  if (/离散|有限输入|输入集合/.test(subjectText) && /定义域|值域|映射/.test(subjectText) && !graphics.some((g) => g?.kind === 'mapping')) {
-    throw new ZodError([{ code: 'custom', path: ['diagrams'], message: '有限输入输出关系必须用mapping，不能用连续抛物线替代离散集合' }]);
   }
   return lesson;
 }

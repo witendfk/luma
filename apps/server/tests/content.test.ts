@@ -3,6 +3,20 @@ import test from 'node:test';
 import { renderContent } from '../src/lib/content-render';
 import { Diagram, Lesson, TeachingGraphic } from '@luma/shared';
 import sharp from 'sharp';
+
+test('流式公式只排版闭合内容，未闭合分式不被误识别为单美元公式', async () => {
+  const { miniappSandbox } = await import('./helpers/miniapp');
+  const { completedMathPrefix } = miniappSandbox().load('@/utils/study-content');
+  assert.equal(completedMathPrefix('先看 $x_1$，再算 $$\\frac{6}{x_1'), '先看 $x_1$');
+  assert.equal(completedMathPrefix('$$x_1$'), '');
+  const text = '由 $0<x_1<x_2$，得到\n\n$$f(x_1)-f(x_2)=(x_1-x_2)\\left(1+\\frac{6}{x_1x_2}\\right)<0$$';
+  assert.equal(completedMathPrefix(text + '\n\n继续说明'), text);
+  const blocks = await renderContent(text);
+  assert.ok(blocks.some(block => block.kind === 'formula' && block.src?.startsWith('data:image/')));
+  assert.ok(!blocks.some(block => block.failed));
+  const fallback = await renderContent('这一小步正确。\n\nformula: \\frac{6}{1\\times2}=3');
+  assert.ok(fallback.some(block => block.kind === 'formula' && block.src?.startsWith('data:image/')));
+});
 import { graphicSvg, presentDiagram, renderGraphic } from '../src/lib/teaching-graphic';
 import { parseLesson } from '../src/jobs/lesson.task';
 import { applyLessonRepair } from '../src/jobs/lesson-revision';

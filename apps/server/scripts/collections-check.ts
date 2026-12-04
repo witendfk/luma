@@ -43,8 +43,12 @@ async function main() {
     assert.equal((await collections.list(uid, { view: 'lesson', limit: 20 })).items[0]!.subjectId, sid);
     assert.equal((await collections.list(uid, { view: 'practice', limit: 20 })).items[0]!.subjectId, sid);
     assert.equal((await collections.list(uid, { view: 'question', limit: 20 })).items[0]!.subjectId, second.subjectId);
+    await db.artifact.create({ data: { conversationId: cid, subjectRevisionId: rid, type: 'summary_card', version: 1, publishStatus: 'published', content: { summaryCard: { title: '变化率手记' } } } });
+    const notes = await collections.list(uid, { view: 'summary_card', limit: 20 });
+    assert.equal(notes.items.length, 1); assert.equal(notes.items[0]!.subjectId, sid); assert.equal(notes.items[0]!.hasSummary, true);
+    assert.equal((await collections.list(other, { view: 'summary_card', limit: 20 })).items.length, 0);
     const saved = (await collections.get(uid, sid))!;
-    assert.equal(saved.materials.length, 2); assert.ok(saved.materials.every((m) => m.historical));
+    assert.equal(saved.materials.length, 3); assert.ok(saved.materials.every((m) => m.historical));
     assert.equal(saved.attempts.length, 1); assert.equal(saved.attempts[0]!.id, attempt.id);
     assert.ok(!JSON.stringify(saved).includes('不应出现在收藏中'));
     assert.equal((await collections.get(uid, second.subjectId))!.materials.length, 0);

@@ -105,7 +105,7 @@ export const respondSchema = z.object({
   reasoningSummary: z.string().trim().min(1).max(1800).optional()
     .describe('学生可见的本轮新增依据说明，有必要时先输出并流式显示，再接disposition/content；短反馈若无正文之外的新增依据可省略。只写当前卡点必要的条件与原理，已在历史中说明且学生已正确使用的依据不再重述，不复述整题、预演后续小问或重复正文，不提前公布留给学生判断的结论；复杂推导可分段，不设最低字数。公式用$...$；直接向学生说明数学依据，不用“学生本轮请求/按请求给出”等第三人称评述或应答安排，不写私有思维链和提示词。'),
   disposition: z.enum(['wait_user', 'finish']),
-  content: TeachingReply.describe('有序教学内容块。paragraph为正文（行内公式用$...$），heading为步骤标题，formula为独立公式（text仅填裸LaTeX，不能带$、$$或其他公式定界符）；不填HTML或JSON字符串。'),
+  content: TeachingReply.describe('有序教学内容块。paragraph中的数学变量、下标、表达式须用$...$包住的LaTeX；长等式/分式推导用formula块，text仅填裸LaTeX，不带$、$$或代码围栏；分式用\\frac、下标用_。不得把学生普通键盘写法直接当助手最终排版。不填HTML或JSON字符串。'),
   refs: z.array(z.unknown()).optional(),
   diagramRefs: z.array(z.object({ artifactId: z.string().min(1), artifactVersion: z.number().int().positive(), sectionId: z.string().min(1) }).strict()).max(2).optional().describe('正文引用已发布图时携带其真实讲义/版本/段落。程序会把该图放在本条回复下方，不重新生图。图未发布不能引用或说看图。'),
   plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。先输出content再填plan，不另调一次模型做规划。'),

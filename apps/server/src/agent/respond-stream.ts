@@ -1,5 +1,5 @@
 /** 只解码白名单教学内容块；半截JSON、内部记录及引用不能流到界面。 */
-function stringAt(raw: string, start: number): { value: string; end: number; complete: boolean } | null {
+export function stringAt(raw: string, start: number): { value: string; end: number; complete: boolean } | null {
   if (raw[start] !== '"') return null;
   let value = '';
   for (let i = start + 1; i < raw.length; i++) {
@@ -20,6 +20,47 @@ function stringAt(raw: string, start: number): { value: string; end: number; com
   }
   if (value.length && /[\uD800-\uDBFF]/.test(value[value.length - 1]!)) value = value.slice(0, -1);
   return { value, end: raw.length, complete: false };
+}
+
+/** Locate a top-level field without matching strings or nested metadata. Values may still be streaming. */
+export function partialJsonField(raw: string, name: string): { raw: string; complete: boolean } | null {
+  let i = 0;
+  const ws = () => { while (i < raw.length && /\s/.test(raw[i]!)) i++; };
+  ws(); if (raw[i++] !== '{') return null;
+  for (;;) {
+    ws(); const key = stringAt(raw, i);
+    if (!key?.complete) return null;
+    i = key.end; ws(); if (raw[i++] !== ':') return null;
+    ws(); const start = i;
+    let depth = 0, complete = false;
+    if (raw[i] === '"') {
+      const value = stringAt(raw, i);
+      if (!value) return null;
+      i = value.end; complete = value.complete;
+    } else {
+      while (i < raw.length) {
+        const ch = raw[i]!;
+        if (ch === '"') {
+          const value = stringAt(raw, i);
+          if (!value?.complete) { i = raw.length; break; }
+          i = value.end; continue;
+        }
+        if ((ch === ',' || ch === '}') && depth === 0) { complete = true; break; }
+        if (ch === '{' || ch === '[') depth++;
+        else if (ch === '}' || ch === ']') {
+          depth--;
+          if (depth < 0) return null;
+          if (depth === 0) { i++; complete = true; break; }
+        }
+        i++;
+      }
+    }
+    const value = raw.slice(start, i);
+    if (key.value === name) return { raw: value, complete };
+    if (!complete) return null;
+    try { JSON.parse(value); } catch { return null; }
+    ws(); if (raw[i++] !== ',') return null;
+  }
 }
 
 export function partialRespondText(raw: string): string | null {

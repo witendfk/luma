@@ -22,6 +22,7 @@ export class ModelBudgetError extends ApiError {
  */
 
 export interface RunCounters {
+  pendingLearning?: { update: import('./learning-contracts').LearningUpdate; policy: import('./policy').TurnPolicy; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; replyNodeId?: string };
   /** Internal validation diagnostic; no model prose or private reasoning. */
   reviewFailure?: string;
   learningFailure?: { message: string; replyNodeId?: string; operation?: string; checkAction?: string };

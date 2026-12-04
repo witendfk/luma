@@ -1,5 +1,4 @@
-import { readUnderstanding, deferAnswerJudgment, type AnswerUnderstanding } from '../agent/answer-clarification';
-import { DialogueReview } from '../agent/dialogue-review';
+import { readUnderstanding, normalizeUnderstanding, partialClarificationQuestion, deferAnswerJudgment, type AnswerUnderstanding } from '../agent/answer-clarification';
 import { createOpenAI } from '@ai-sdk/openai';
 import { ErrorCode, teachingReplyText, type TeachingReply } from '@luma/shared';
 import { generateText, stepCountIs, streamText, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
@@ -53,7 +52,6 @@ export interface ModelStepTiming {
 }
 
 export type AgentStep =
-  | { kind: 'review'; review: import('../agent/dialogue-review').DialogueReview; usage?: TokenUsage }
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'respond'; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
@@ -85,7 +83,6 @@ export interface NextStepOptions {
   requirePlan?: boolean;
   requireReplyIntent?: boolean;
   understandBeforeReply?: boolean;
-  reviewOnly?: boolean;
   shouldPublish?: (raw: string, final?: boolean) => boolean;
   /** First problem guidance must not append a second, unrequested task. */
   allowInitialCheck?: boolean;
@@ -137,12 +134,8 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   const plainTeaching = opts.purpose === 'agent' && !opts.respondGate;
   const naturalText = (text: string) => Boolean(text.trim()) && !/^[\s]*[\[\{<`]/.test(text);
   let rawText = '', streamed = '', streamedThinking = '', args = '', respondId: string | undefined;
+  let publicTextMode = false;
   let callsStarted = 0, disabled = false, gateFailure: string | undefined;
-  // Some compatible providers return the forced response object's JSON as text.
-  // Only the reply-only reviewer may use this representation; never infer a
-  // business tool from text. Both forms pass the same schema and review gate.
-  const textRespond = opts.purpose === 'math_review' && opts.forceRespond === true
-    && Object.keys(opts.tools ?? {}).length === 1 && Boolean(opts.tools?.respond) && Boolean(opts.respondGate || opts.reviewOnly);
   async function reset() { if (streamed || streamedThinking) await opts.onReset?.(); streamed = ''; streamedThinking = ''; disabled = true; }
   async function issue(code: string, message: string, usage?: TokenUsage): Promise<AgentStep> {
     if (code.startsWith('PROTOCOL')) await reset(); return { kind: 'issue', code, message, usage, retryable: !['MODEL_NOT_CONFIGURED','MODEL_AUTH','MODEL_QUOTA','MODEL_POLICY'].includes(code) };
@@ -150,6 +143,13 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   async function publishRespond(raw: string) {
     if (disabled || (opts.shouldPublish && !opts.shouldPublish(raw))) return;
     if (opts.understandBeforeReply) {
+      const question = partialClarificationQuestion(raw);
+      if (question !== null) {
+        if (question.startsWith(streamed) && question.length > streamed.length) {
+          await publish('firstTextMs', question.slice(streamed.length), opts.onText); streamed = question;
+        }
+        return;
+      }
       const understanding = readUnderstanding(raw);
       if (!understanding) return;
       if (understanding.status === 'needs_clarification') {
@@ -237,15 +237,14 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       if ((part.type === 'tool-input-delta' && part.delta.trim()) || (part.type === 'text-delta' && part.text.trim()) || part.type === 'tool-call') touchStream();
       switch (part.type) {
         case 'tool-input-start':
-          if (textRespond && rawText.trim()) { await reset(); disabled = false; rawText = ''; }
           callsStarted++;
           if (callsStarted > 1) await reset();
-          else if (part.toolName === 'respond') respondId = part.id;
+          else if (part.toolName === 'respond') { respondId = part.id; publicTextMode = Boolean(plainTeaching && streamed && rawText); }
           break;
         case 'tool-input-delta':
           if (opts.timing) opts.timing.toolInputChunks = (opts.timing.toolInputChunks ?? 0) + 1;
           if (part.delta.trim()) mark('firstToolInputMs');
-          if (!disabled && part.id === respondId && (opts.onText || opts.onThinkingSummary)) {
+          if (!disabled && !publicTextMode && part.id === respondId && (opts.onText || opts.onThinkingSummary)) {
             if (opts.timing) opts.timing.responseInputChunks = (opts.timing.responseInputChunks ?? 0) + 1;
             args += part.delta;
             await publishRespond(args);
@@ -255,7 +254,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
           rawText += (part as { text?: string }).text ?? (part as { delta?: string }).delta ?? '';
           if (plainService || (plainTeaching && !callsStarted && naturalText(rawText))) {
             await publish('firstTextMs', rawText.slice(streamed.length), opts.onText); streamed = rawText;
-          } else if (textRespond && !callsStarted && /^\s*\{/.test(rawText)) await publishRespond(rawText);
+          }
           break;
         }
         case 'error':
@@ -309,14 +308,6 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     calls = [];
   }
 
-  if (calls.length === 0) {
-    if (textRespond && !callsStarted) {
-      try {
-        const input: unknown = JSON.parse(rawText);
-        if (input && typeof input === 'object' && !Array.isArray(input)) calls = [{ toolCallId: 'review-text-response', toolName: 'respond', input }];
-      } catch { /* Incomplete/prose/wrapped JSON still fails closed below. */ }
-    }
-  }
   if (calls.length === 0 && plainTeaching && !callsStarted && finishReason === 'stop' && naturalText(rawText)) {
     // A valid natural-language answer is not a failed business operation. It
     // cannot authorize tools or grades without their structured metadata.
@@ -334,15 +325,13 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     return issue('PROTOCOL_MIXED', 'respond 不能与其他工具在同一步调用', usage);
   }
   if (respondCalls.length === 1) {
-    if (opts.reviewOnly) {
-      const parsed = DialogueReview.safeParse(respondCalls[0]!.input);
-      if (!parsed.success) return issue('PROTOCOL_REVIEW', '简短复核结果格式不完整', usage);
-      return { kind: 'review', review: parsed.data, usage };
-    }
     const replySchema = opts.requireReplyIntent ? respondSchema.extend({ replyIntent: z.enum(replyIntents) }) : respondSchema;
     const base = opts.requirePlan ? replySchema.extend({ plan: turnPlanSchema }) : replySchema;
     const schema = base;
-    const parsed = schema.safeParse(respondCalls[0]!.input);
+    const candidate = respondCalls[0]!.input;
+    const understanding = candidate && typeof candidate === 'object' && 'understanding' in candidate
+      ? normalizeUnderstanding(candidate.understanding) : undefined;
+    const parsed = schema.safeParse(understanding ? { ...candidate as object, understanding } : candidate);
     if (!parsed.success) {
       const issues = parsed.error.issues.slice(0, 8).map((entry) => ({ path: entry.path.join('.'), code: entry.code, message: entry.message }));
       console.warn('[model] invalid respond', { purpose: opts.purpose, issues });
@@ -367,15 +356,14 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     else if (opts.shouldPublish) mark('publishEligibleMs');
     if (opts.allowInitialCheck === false && input.learning?.action === 'create') delete input.learning.initialCheck;
     if (input.reasoningSummary) input.reasoningSummary = publicTeachingSummary(input.reasoningSummary, true).trim() || undefined;
-    // A saved check is the single source of its displayed wording. Do not ask the model
-    // to duplicate a long mathematical question byte-for-byte across two JSON fields.
-    const check = input.learning?.action === 'create' ? input.learning.initialCheck
-      : input.learning?.followupCheck ?? (input.learning?.check?.action === 'issue' ? input.learning.check : undefined);
-    if (check && !teachingReplyText(input.content).includes(check.prompt)) input.content.push({ type: 'paragraph', text: check.prompt });
+    // Task wording is published by the driver only after its learning transaction commits.
     if (['answer_ambiguous', 'reasoning_missing'].includes(input.clarification?.reason ?? '') &&
       input.clarification && !teachingReplyText(input.content).includes(input.clarification.question)) {
       input.content.push({ type: 'paragraph', text: input.clarification.question });
     }
+    // Some providers emit public prose then repeat it in a respond tool. Keep the
+    // already streamed channel; the tool still supplies business metadata.
+    if (publicTextMode) input.content = [{ type: 'paragraph', text: rawText }];
     const text = teachingReplyText(input.content);
     if (!disabled && input.reasoningSummary?.startsWith(streamedThinking) && input.reasoningSummary.length > streamedThinking.length) {
       await publish('firstSummaryMs', input.reasoningSummary.slice(streamedThinking.length), opts.onThinkingSummary);

@@ -11,8 +11,10 @@ export const useConversationStore = defineStore('conversation', () => {
   const currentId = ref<string | null>(null);
   const title = ref('');
   const archivedAt = ref<string | null>(null);
-  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reasoningSummary?: string; reply?: TeachingReply; diagrams?: import('@luma/shared').Diagram[]; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent }>>([]);
+  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reasoningSummary?: string; reply?: TeachingReply; diagrams?: import('@luma/shared').Diagram[]; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent; learningRecord?: { status: 'pending' | 'saved'; retryable: boolean } }>>([]);
   // 服务端每页只返回最新 30 条：olderCursor 是上一页的游标，olderCount 是列表前方已前插的更早消息条数。
+  const savingLearningRunId = ref<string | null>(null);
+  const learningRecordError = ref('');
   const olderCursor = ref<string | null>(null);
   const olderCount = ref(0);
   const loadingOlder = ref(false);
@@ -85,6 +87,7 @@ export const useConversationStore = defineStore('conversation', () => {
     title.value = '';
     archivedAt.value = null;
     messages.value = [];
+    savingLearningRunId.value = null; learningRecordError.value = '';
     thinkingSummaries.value = {};
     olderCursor.value = null; olderCount.value = 0; loadingOlder.value = false; olderSubjectId = undefined;
     subject.value = null;
@@ -163,6 +166,7 @@ export const useConversationStore = defineStore('conversation', () => {
       reasoningSummary: (message.content as { reasoningSummary?: string }).reasoningSummary ?? thinkingSummaries.value[message.runId ?? ''],
       diagrams: (message.content as { inlineDiagrams?: import('@luma/shared').Diagram[] }).inlineDiagrams,
       completion: (message.content as { learningCompletion?: import('@luma/shared').LearningCompletedEvent }).learningCompletion,
+      learningRecord: (message.content as { learningRecord?: { status: 'pending' | 'saved'; retryable: boolean } }).learningRecord,
       text: ((message.content as { blocks?: Array<{ type: string; text?: string }> }).blocks ?? [])
         .filter((block) => block.type === 'text').map((block) => block.text ?? '').join('\n'),
     })).map((message) => {
@@ -228,6 +232,20 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
+  async function saveLearningRecord(runId: string): Promise<void> {
+    if (savingLearningRunId.value || generating.value || waitingJob.value) return;
+    const version = openVersion, session = sessionVersion();
+    savingLearningRunId.value = runId; learningRecordError.value = '';
+    try {
+      await api.retryLearningRecord(runId);
+      if (version === openVersion && session === sessionVersion()) await refresh();
+    } catch (error) {
+      if (version === openVersion && session === sessionVersion()) learningRecordError.value = error instanceof Error ? error.message : '暂未保存成功，原作答仍保留';
+    } finally {
+      if (version === openVersion && session === sessionVersion()) savingLearningRunId.value = null;
+    }
+  }
+
   function appendLocalMessage(msg: { role: 'user' | 'assistant'; text: string; runId?: string; reasoningSummary?: string }): void {
     messages.value.push({ id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ...msg });
   }
@@ -275,7 +293,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   async function send(text: string, action?: TurnRequest['action'], subjectType: 'question' | 'knowledge' = 'question', intent?: api.LearningIntent, retryInput?: Partial<TurnRequest>, focus?: Pick<TurnRequest, 'artifactId' | 'artifactVersion' | 'sectionId' | 'attemptId' | 'exerciseId' | 'practiceMode'>): Promise<void> {
-    if (generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
+    if (savingLearningRunId.value || generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
     const version = openVersion, session = sessionVersion(), turn = ++turnVersion;
     const sentAt = Date.now(); let firstVisible = false;
     messageVersion += 1;
@@ -519,6 +537,6 @@ export const useConversationStore = defineStore('conversation', () => {
     } finally { if (version === openVersion && session === sessionVersion()) updatingRoute.value = false; }
   }
 
-  return { generateSummary, requestingSummaryId, summaryErrors, completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
+  return { saveLearningRecord, savingLearningRunId, learningRecordError, generateSummary, requestingSummaryId, summaryErrors, completedLearning, recognition, reconnect, reconnecting, needsReconnect, learningRoute, updatingRoute, actOnRoute, retry, retryMaterial, retryingJobId, materialTasks, retryRunId, lessonJob, subjects, activeSubjectId, progress, learnAll, switchingSubject, saveDraft, switchSubject, currentId, currentRunId, title, archivedAt, messages, subject, artifacts, generating, editingSubject, confirmingSubject, stage, waitingJob, error,
     stopping, thinkingSummaries, progressPhase, progressTool, reset, open, refresh, loadOlderMessages, olderCursor, olderCount, loadingOlder, send, confirm, editSubject, stop, appendLocalMessage, setStream, stopStream, applySummary };
 });
