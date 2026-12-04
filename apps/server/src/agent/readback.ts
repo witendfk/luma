@@ -43,7 +43,7 @@ export function observeReadback(frame: TaskFrame, results: Array<{ toolName: str
     if (requirement.sourceMessageIds.length) requirement.status = 'read';
   }
 }
-export interface Clarification { reason: 'history_ambiguous' | 'subject_correction'; question: string }
+export interface Clarification { reason: 'history_ambiguous' | 'subject_correction' | 'answer_ambiguous' | 'reasoning_missing'; question: string; quote?: string }
 export function validateReadback(frame: TaskFrame, reply: { disposition: string; text: string; clarification?: Clarification }): { ok: false; message: string } | null {
   const required = frame.conditionCorrection ? 'subject_correction' : frame.readback?.status === 'pending' ? 'history_ambiguous' : null;
   if (!required) return null;

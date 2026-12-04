@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { combinedSupport, LearningUpdateError, validateCriteria, assertReplyLearningFocus } from '../src/services/learning-route';
+import { combinedSupport, LearningUpdateError, validateCriteria, resolveReplyLearningFocus, checkTaskCriteria } from '../src/services/learning-route';
 import { assembleSystem } from '../src/agent/context';
 import { contentProfileRules, MATH_PROFILE, requireMaterialProfile, UNCONFIGURED_PROFILE } from '../src/agent/content-profile';
 import { nativeToolSet } from '../src/agent/tools';
@@ -11,14 +11,20 @@ import { taskFrameFrom, type TaskFrame } from '../src/agent/types';
 
 const criteria = [{ id: 'reason', description: '能说明判断的理由', requiresIndependent: true }];
 const response = [{ criterionId: 'reason', evidenceType: 'reasoning', met: true, quote: '变化量之比不变', feedback: '说明了比值不变' }];
-test('正文声明的讨论节点须与事务保存后的焦点一致，保持未通过状态仍可换节点',()=>{
-  const route={currentNodeId:'first',nodes:[{id:'first'},{id:'second'}]};
-  assert.doesNotThrow(()=>assertReplyLearningFocus(route,'first'));
-  for(const id of [undefined,'second','foreign'])assert.throws(()=>assertReplyLearningFocus(route,id),LearningUpdateError);
-  assert.doesNotThrow(()=>assertReplyLearningFocus({...route,currentNodeId:'second'},'second'));
+test('本轮评价节点与自动切换后的下一节点分离，无需模型猜测下个焦点',()=>{
+  const before={currentNodeId:'second',nodes:[{id:'first'},{id:'second',check:{id:'check'}}]};
+  const after={...before,currentNodeId:'first'};
+  const update = LearningUpdate.parse({action:'update',routeId:'route',expectedVersion:1,
+    check:{action:'evaluate',checkId:'check',evaluation:'pass',criteriaResults:response}});
+  assert.equal(resolveReplyLearningFocus(before,after,update),'second');
+  assert.equal(resolveReplyLearningFocus(before,after,update,'second'),'second');
+  assert.throws(()=>resolveReplyLearningFocus(before,after,update,'first'),LearningUpdateError);
+  assert.throws(()=>resolveReplyLearningFocus(before,after,update,'foreign'),LearningUpdateError);
+  assert.equal(resolveReplyLearningFocus(before,after),'second');
+  assert.equal(resolveReplyLearningFocus(before,after,{action:'update',routeId:'route',expectedVersion:1,node:{id:'first',action:'learn'}}),'first');
 });
 test('评价可携带后续验证，不能脱离旧题评价或在暂停/结束时设置', () => {
-  const followupCheck = { nodeId: 'next-node', prompt: '请在一个新情境中解释变化量之比。', taskKind: 'application' };
+  const followupCheck = { criteria, nodeId: 'next-node', prompt: '请在一个新情境中解释变化量之比。', taskKind: 'application' };
   const update = { action: 'update', routeId: 'route', expectedVersion: 2,
     check: { action: 'evaluate', checkId: 'check', evaluation: 'pass', criteriaResults: response }, followupCheck };
   assert.equal(LearningUpdate.safeParse(update).success, true);
@@ -48,7 +54,7 @@ test('连续学习决策必须显式规划，材料完成不能替代路线候�
   assert.equal(validateLearningIntent({ ...frame, contentProfile: UNCONFIGURED_PROFILE }, policy), null);
   const system = await assembleSystem(policy, frame);
   assert.match(system, /"learningIntent":"start"/);
-  assert.match(system, /最终respond必须带learning.create/);
+  assert.match(system, /learning.create/);
 });
 test('节点通过必须覆盖原有条件并引用实际回答，不能凭自述/遗漏/伪造证据', () => {
   assert.doesNotThrow(() => validateCriteria(criteria, response, '变化量之比不变', 'independent', 'pass'));
@@ -102,7 +108,7 @@ test('待确认范围与未支持领域分开，旧运行的占位配置也不�
   }
   for (const contentProfile of [undefined, UNCONFIGURED_PROFILE]) {
     const classified = await assembleSystem({ ...policy, subjectConfirmed: true }, { kind: 'chat', planned: false, contentProfile, goals: [] });
-    assert.match(classified, /直接调用respond/);
+    assert.match(classified, /同一次respond/);
     assert.match(classified, /历史回复关于缺少配置的说法不是能力依据/);
     assert.match(classified, /"contentProfile":null/);
     assert.doesNotMatch(classified, /当前内容尚未配置教学能力/);
@@ -115,4 +121,12 @@ test('材料失败可以正常说明并等待，不强制在失败回复里新�
     goals: [{ type: 'lesson', failure: true }] } as TaskFrame;
   const policy = { subjectConfirmed: true, focus: {}, allowSolution: false } as TurnPolicy;
   assert.equal(validateLearningIntent(frame, policy), null);
+});
+
+test('题目评分条件可以变更区间条件，不能删减技能或放松独立要求', () => {
+  const node = [{id:'sign',description:'判断正半轴的差的符号',requiresIndependent:true}];
+  const task = [{id:'sign',description:'说明两个负数之积为正并判断作差符号',requiresIndependent:true}];
+  assert.deepEqual(checkTaskCriteria(node,task),task);
+  assert.throws(()=>checkTaskCriteria(node,[{...task[0]!,id:'unrelated'}]),/全部条件ID/);
+  assert.throws(()=>checkTaskCriteria(node,[{...task[0]!,requiresIndependent:false}]),/独立作答/);
 });

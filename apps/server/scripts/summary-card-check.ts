@@ -40,7 +40,7 @@ async function main() {
       const first = await turn('理解斜率的变化率含义', prompt);
       const route = (await saveLearningUpdate(tx, { ...first.input, update: { action: 'create', goal: '理解斜率的变化率含义', goalQuote: '理解斜率',
         nodes: [{ key: 'ratio', objective: '计算并解释变化率', prerequisites: [], criteria: [{ id: 'ratio', description: '计算变化率并解释实际含义', requiresIndependent: true }] }],
-        initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation' } } }))!;
+        initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation', criteria: [{ id:'ratio',description:'计算本题变化率并解释实际含义',requiresIndependent:true }] } } }))!;
       const checkId = route.nodes[0]!.check!.id;
       const self = await turn('懂了', '可以说说你的理由吗？');
       assert.equal(await recordLearningCompletion(tx, { ...self.queueInput, checkId }), null, 'self-report cannot complete a knowledge node');
@@ -60,7 +60,7 @@ async function main() {
       const revisit = await turn('我想重新验证变化率', '横向增加3，纵向增加12，比值是多少并说明含义？');
       const revisited = (await saveLearningUpdate(tx, { ...revisit.input, update: { action: 'update', routeId: route.id, expectedVersion: validated.version,
         studentQuote: '重新验证', node: { id: completion.nodeId, action: 'revisit' },
-        check: { action: 'issue', nodeId: completion.nodeId, prompt: '横向增加3，纵向增加12，比值是多少并说明含义？', taskKind: 'explanation' } } }))!;
+        check: { action: 'issue', criteria: [{ id:'ratio',description:'计算本题变化率并解释实际含义',requiresIndependent:true }], nodeId: completion.nodeId, prompt: '横向增加3，纵向增加12，比值是多少并说明含义？', taskKind: 'explanation' } } }))!;
       const answer2 = await turn('12/3=4，横向每增加1，纵向增加4。', '你已再次正确解释变化率。');
       const secondCheck = revisited.nodes[0]!.check!.id;
       const validated2 = (await saveLearningUpdate(tx, { ...answer2.input, update: { action: 'update', routeId: route.id, expectedVersion: revisited.version,

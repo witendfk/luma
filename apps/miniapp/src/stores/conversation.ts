@@ -325,10 +325,8 @@ export const useConversationStore = defineStore('conversation', () => {
         if (event.type === 'tool.finished') { progressPhase.value = 'generating'; progressTool.value = ''; }
         if (event.type === 'route.updated') applyLearningRoute(event.route);
         if (event.type === 'learning.completed' && event.subjectRevisionId === subject.value?.id) completedLearning.value = event;
-        if (event.type === 'text.reset') {
-          const last = messages.value[messages.value.length - 1];
-          if (last?.role === 'assistant' && last.runId === event.runId && last.incomplete) messages.value.pop();
-        }
+        // Compatibility with older servers: a reset must never erase public text.
+        if (event.type === 'text.reset') { /* keep the already visible reply */ }
         if (event.type === 'text.delta') {
           if (!firstVisible && event.delta.trim()) { firstVisible = true; void nextTick(() => {
             if (version === openVersion && session === sessionVersion() && turn === turnVersion) {

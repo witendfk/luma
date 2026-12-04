@@ -1,0 +1,18 @@
+{
+  "probe": "approved_followup_lost",
+  "candidateHasFollowup": true,
+  "returnedHasFollowup": false,
+  "visibleQuestionPreserved": "证明成立。请解释新的函数在负半轴上的单调性。"
+}
+{
+  "probe": "understanding_key_order",
+  "firstKeyParsed": true,
+  "lastKeyParsed": false,
+  "bothValidJson": true
+}
+{
+  "probe": "negated_keyword_forces_diagram_kind",
+  "validQuadraticAccepted": true,
+  "negationRejected": true,
+  "rejection": "[\n  {\n    \"code\": \"custom\",\n    \"path\": [\n      \"diagrams\"\n    ],\n    \"message\": \"平方展开的交叉项须用square_area表示两块交叉面积，不能用任意数值操作链或抛物线替代\"\n  }\n]"
+}

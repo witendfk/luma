@@ -248,7 +248,7 @@ FR-13的最小存储为LearningRoute、LearningRouteNode、LearningCheck、Learn
 | `LearningRouteNode.id / routeId / position` | 同一路线内稳定顺序；依赖只用于推荐，不能作为权限绕过 |
 | `key / objective / prerequisites` | 路线内稳定key、可观察目标和前置key；依赖必须是同路线更早节点，不能形成循环 |
 | `status` | `pending` / `learning` / `checked` / `needs_review` / `skipped` |
-| `passCriteria` | 版本化的最小验证条件；不得只存一个模型生成的百分比 |
+| `passCriteria` | 节点级通用能力及独立作答要求；具体题目条件存到该题criteria，不得只存一个模型生成的百分比 |
 | `checks / evaluations` | 节点关联短验证及追加评价，保存学生原话和帮助；材料/正式作答直接引用后续再接 |
 | `version / updatedAt` | 状态转移带期望版本；历史状态保留，不能无条件覆盖 |
 
@@ -264,20 +264,24 @@ FR-13的最小存储为LearningRoute、LearningRouteNode、LearningCheck、Learn
 | --- | --- |
 | `id / nodeId / sourceRunId / issuedMessageId` | 通过节点关联路线与对象版本；验证随完整助手回复保存，后续学生回答才可评价 |
 | `taskKind / rubricVersion` | 描述验证方式及评价规则版本，可为判断、解释、比较、应用或作品任务；不把所有学习限定为唯一数值答案，首期仅实现所需数学任务 |
-| `prompt / criteria` | 任务须原样展示在回复中；复制节点预存的可观察条件及requiresIndependent，不存/注入参考答案 |
+| `prompt / criteria` | 任务须原样展示在回复中；initialCheck/check.issue/followupCheck均提交本题专属criteria，条件对应prompt的具体范围；保留节点条件ID与独立要求，不存/注入参考答案。后续评价读取该快照 |
 | `LearningCheckEvaluation.attemptMessageId / answerSnapshot` | 当前本人学生原文，必须晚于验证发布，同回答对同check不重复累计；照片/正式作答直接引用后续再接 |
 | `evaluation` | `pass` / `needs_review` / `insufficient_evidence` / `uncertain`；由受控评价结果提出，程序校验完整性 |
 | `supportLevel` | `independent` / `hinted` / `explained` / `solution_seen` / `skipped` |
 | `rubricVersion / criteriaResults` | profile与条件快照；逐项覆盖criterionId/met/evidenceType/学生逐字quote/简短反馈，自述、复述和不明确证据不得pass；引用不等于数学证明 |
 | `status / createdAt` | 验证active/superseded；回访或发布新验证使旧验证失效但保留原题、帮助及追加评价；已pass评价只读 |
 
-只有 `pass` 且满足当前版本 `passCriteria` 的验证，才可提出节点转为 `checked`；学生自述、助手讲解、一次自评或看过解析后的复述不能单独触发。`uncertain` 与 `insufficient_evidence` 不应伪装成失败分数；允许学生继续、重试或跳过。误解记录仍写入 `TeachingMemory`，通过关联 `evidenceRefs` 与节点，不另建一套无来源画像。
+只有 `pass` 且满足该题预存 `criteria`（覆盖节点通用能力）的验证，才可提出节点转为 `checked`；学生自述、助手讲解、一次自评或看过解析后的复述不能单独触发。`uncertain` 与 `insufficient_evidence` 不应伪装成失败分数；允许学生继续、重试或跳过。误解记录仍写入 `TeachingMemory`，通过关联 `evidenceRefs` 与节点，不另建一套无来源画像。
 
 `needs_review`须至少有一个`met=false`的条件，引用实际学生回答的非空逐字证据，且evidenceType不能为self_report/repetition/unclear；全部条件满足、仅自述、空引用或不明确时拒绝写入该结论，沿用有限协议修正。依据不足/不确定不把节点改成新失败，也不推进checked，原有待巩固状态保留。提示后答对可保存内容条件已满足但独立依据不足的评价，并用followupCheck换新任务；帮助级别和旧评价不清零，不能将其降回independent以凑通过。字段校验仍不能自动判断数学错误的真实性。
 
-`learning.update.check.evaluate`可携带`followupCheck: { nodeId, prompt, taskKind }`，在同一活动运行事务内保存旧任务评价、节点推进及下一任务。followupCheck不能脱离evaluate使用，也不能与暂停/结束并存；目标须是评价及显式节点操作后实际继续的节点。未通过时可在当前节点设置新任务，通过后可进入下一未完成节点；新题复制该节点原条件，须原样出现在当前完整回复中。后续任务非法则连同评价和正文一起回滚，仍使用共享有限修正；同运行重试不重复写评价或出题。新任务不能被本轮旧题答案评价。
+`learning.update.check.evaluate`可携带`followupCheck: { nodeId, prompt, taskKind, criteria }`，在同一活动运行事务内保存旧任务评价、节点推进及下一任务。followupCheck不能脱离evaluate使用，也不能与暂停/结束并存；目标须是评价及显式节点操作后实际继续的节点。未通过时可在当前节点设置新任务，通过后可进入下一未完成节点；新题保存自身评分条件，并原样出现在当前完整回复中。后续任务非法则连同评价和正文一起回滚，仍使用共享有限修正；同运行重试不重复写评价或出题。新任务不能被本轮旧题答案评价。
 
 短验证应覆盖当前节点预存条件，并在prompt中给足必要规则、范围和作答要求；页面回访后不机械继承历史回复的下一题。任务不匹配或学生要求换例时，旧任务记依据不足，不把换题当答错，再通过followupCheck设置新任务。条件覆盖的数学语义仍由模型判断及真实教学抽验确认，不能以字段校验冒充语义证明。
+
+`learningFocusNodeId`为可选的本条回复讨论节点，不是更新后的下一待学节点。省略时程序依据本轮check.evaluate、显式node操作或更新前currentNodeId确定；评价通过后的下一焦点由程序计算。引用须属于本路线及本轮任务/显式操作，不要求与更新后currentNodeId相等。身份、版本、作答来源和评价证据仍与回复在同一事务提交，避免正文成功而成绩未保存。失败诊断保留在run counters.learningFailure，学生端仍使用可恢复的简短文案。
+
+同次回复understanding先声明clear或needs_clarification。后者仅输出具体问题并保存clarification（answer_ambiguous/reasoning_missing），不创建Evaluation、不改变节点及帮助级别。后续结合原作答与补充继续判断。完整自然语言终答缺少工具元数据时仅保留对话，不据此授权工具或判分。
 
 ### 8.3 事件与页面同步
 

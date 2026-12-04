@@ -131,7 +131,7 @@ test('评价和后续短验证经SDK完整保留，流式正文不泄漏验证�
   const learning = { action: 'update', routeId: 'route', expectedVersion: 2,
     check: { action: 'evaluate', checkId: 'old-check', evaluation: 'pass', criteriaResults: [
       { criterionId: 'reason', evidenceType: 'reasoning', met: true, quote: '输入的集合', feedback: '能区分角色' },
-    ] }, followupCheck: { nodeId: 'next-node', prompt, taskKind: 'application' } };
+    ] }, followupCheck: { nodeId: 'next-node', prompt, taskKind: 'application', criteria: [{id:'reason',description:'区分输入与输出的集合',requiresIndependent:true}] } };
   let visible = '';
   const model = modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: prompt }], learning } }], 1);
   const step = await nextAgentStep({ model, system: 'test', messages: [{ role: 'user', content: '我的判断是输入的集合。' }],
@@ -153,7 +153,7 @@ test('短验证只有一个来源，程序追加到流式正文并保留正式�
   const prompt = '比较g(x)=(x+1)^2在区间[-4,0]上的两个端点，并说明理由。';
   const learning = { action: 'create', goal: '根据距离比较函数值', goalQuote: '换一道题考考我',
     nodes: [{ key: 'n', objective: '能按距离比较端点', criteria: [{ id: 'c', description: '能给出距离与大小的理由' }] }],
-    initialCheck: { nodeKey: 'n', prompt, taskKind: 'comparison' } };
+    initialCheck: { nodeKey: 'n', prompt, taskKind: 'comparison', criteria: [{id:'c',description:'能给出距离与大小的理由',requiresIndependent:true}] } };
   let visible = '';
   const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: '试试一个新的例子。' }], learning } }], 1),
     system: 'test', messages: [{ role: 'user', content: '换一道题考考我' }], tools: nativeToolSet(), purpose: 'test', onText: async (s) => { visible += s; } });

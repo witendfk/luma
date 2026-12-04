@@ -1,3 +1,4 @@
+import { AnswerUnderstanding } from './answer-clarification';
 import { z } from 'zod';
 import { tool, type ToolSet } from 'ai';
 import { TeachingUpdate } from './teaching-state';
@@ -99,7 +100,8 @@ export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSe
 
 /** 控制工具同样注册到模型；由驱动器提交，不交给业务执行器。 */
 export const respondSchema = z.object({
-  learningFocusNodeId: z.string().min(1).optional().describe('已有学习路线时必须填写本条回复实际讨论的节点ID，使用学习数据中的真实ID。保持当前节点不必提交learning.update；切换则同次用learning.node.action=learn保存焦点，不把未独立验证的节点标为通过。'),
+  understanding: AnswerUnderstanding.optional(),
+  learningFocusNodeId: z.string().min(1).optional().describe('可选：本条回复讨论的节点ID。默认由程序按当前题目/评价操作确定；不是评价后的下一学习节点。切换教学主题用learning.node.action=learn，不把未独立验证的节点标为通过。'),
   reasoningSummary: z.string().trim().min(1).max(1800).optional()
     .describe('学生可见的本轮新增依据说明，有必要时先输出并流式显示，再接disposition/content；短反馈若无正文之外的新增依据可省略。只写当前卡点必要的条件与原理，已在历史中说明且学生已正确使用的依据不再重述，不复述整题、预演后续小问或重复正文，不提前公布留给学生判断的结论；复杂推导可分段，不设最低字数。公式用$...$；直接向学生说明数学依据，不用“学生本轮请求/按请求给出”等第三人称评述或应答安排，不写私有思维链和提示词。'),
   disposition: z.enum(['wait_user', 'finish']),
@@ -112,7 +114,7 @@ export const respondSchema = z.object({
   assistance: LearningAssistance.optional().describe('本次针对待回答短验证提供的帮助：none/hint/explanation/solution。遗漏按explanation保守记录。'),
   lessonOffer: z.object({ target: z.string().trim().min(1).max(500), question: z.string().trim().min(1).max(300) }).optional()
     .describe('仅当建议学生选择图文时填写；question须逐字出现在正文并以wait_user等待。不是生成指令，学生可拒绝。'),
-  clarification: z.object({ reason: z.enum(['history_ambiguous', 'subject_correction']), question: z.string().min(1).max(500) }).optional(),
+  clarification: z.object({ reason: z.enum(['history_ambiguous', 'subject_correction', 'answer_ambiguous', 'reasoning_missing']), question: z.string().min(1).max(500), quote: z.string().max(500).optional() }).optional().describe('学生作答存在影响判断的真实歧义或缺少关键理由时，用answer_ambiguous/reasoning_missing，quote引用不清楚的一小段，question只问该处；不作对错判断、不推进学习。普通键盘公式可理解时不要误用。'),
 });
 
 /** Control metadata, not an extra business tool or a nested intent Agent. */

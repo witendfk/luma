@@ -21,17 +21,12 @@ test('实际模型SDK请求收到教学Skill正文和本轮权限，不依赖模
   const sent = model.doStreamCalls[0]!.prompt.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
   assert.ok(sent.includes(await loadTutoringPolicy('dialogue')));
   assert.match(sent, /"allowSolution":false/);
-  assert.match(sent, /没写出结果不等于不会/);
-  assert.match(sent, /已经展示正确判断和理由/);
-  assert.match(sent, /判断、解释或应用/);
-  assert.match(sent, /不采用固定每轮一步/);
+  assert.match(sent, /不采用固定问答次数/);
+  assert.match(sent, /确认前不判对错/);
   assert.match(sent, /图解请求持续有效到生成发布/);
   assert.match(sent, /不要求先完成上轮作答/);
-  assert.doesNotMatch(sent, /github\.com|\/tmp\/|当前仅完成规格|解题每轮只推进一层/);
-  assert.match(sent, /respond\.learning/);
-  assert.match(sent, /优先高中课内常用、前置知识少/);
-  assert.match(sent, /正数的和固定而求乘积最值，优先基本不等式/);
-  assert.match(sent, /不同时附加另一道迁移验证/);
+  assert.match(sent, /learning/);
+  assert.doesNotMatch(sent, /m=2|f\(1\)=5|正数的和固定而求乘积最值|建议先自己推一遍|github\.com|\/tmp\//);
   assert.doesNotMatch(sent, /专用存储尚未接通/);
 });
 
@@ -40,7 +35,7 @@ test('后台任务包含相同教学方法，但任务范围和JSON协议仍由�
     const prompt = await loadTeachingTaskPrompt(name);
     const task = name === 'practice' ? 'practice' : 'lesson';
     assert.ok(prompt.includes(await loadTutoringPolicy(task)));
-    assert.match(prompt, /知识点、学习节点、正文和材料沿同一教学主线/);
+    assert.match(prompt, /公式、文字和图示表达相同/);
     assert.match(prompt, /JSON/);
     assert.match(prompt, name === 'practice' ? /不重新摸底、不创建路线、不等待回答/ : /不与学生现场对话，不等待回答/);
   }
@@ -50,10 +45,22 @@ test('讲义生成、局部修订与复核读取同一份图示契约，练习�
   const contract = await loadPrompt('graphics');
   for (const prompt of [await loadTeachingTaskPrompt('lesson'), await loadTeachingTaskPrompt('lesson-revision'), await loadTeachingReviewPrompt(MATH_PROFILE)]) {
     assert.ok(prompt.includes(contract));
-    assert.match(prompt, /操作数必须等于节点数减一/);
+    assert.match(prompt, /operations数必须等于节点数减一/);
     assert.match(prompt, /手机可读/);
   }
   assert.equal((await loadTeachingTaskPrompt('practice')).includes(contract), false);
   assert.equal((await loadTeachingReviewPrompt(MATH_PROFILE, 'practice')).includes(contract), false);
 });
 
+
+test('运行提示不携带旧题脚本或固定劝学话术，教学与协议分工清楚',async()=>{
+  const policy:TurnPolicy={subjectId:'s',subjectRevisionId:'r',stage:'guiding',subjectConfirmed:true,allowedTools:[],allowSolution:true,answerPermission:true,focus:{}};
+  const system=await assembleSystem(policy,{kind:'chat',planned:true,goals:[]});
+  assert.match(system,/直接按请求讲解/);
+  assert.match(system,/确认前不判对错/);
+  assert.doesNotMatch(system,/m=2|f\(1\)=5|建议先自己推一遍|正数的和固定而求乘积最值|每一步以工具调用结束，不输出普通文本|reasoningSummary、disposition/);
+  const skill=await loadTutoringPolicy('dialogue');
+  assert.match(skill,/不以单个词语触发固定练习/);
+  const lesson=await loadTeachingTaskPrompt('lesson');
+  assert.doesNotMatch(lesson,/区间内的走势→候选位置|谁是输入→箭头对应/);
+});

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import type { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
 import { LearningNodeStatus, LearningSupport, LearningVerdict, type LearningRouteAction, type LearningRouteView } from '@luma/shared';
 import { db } from '../lib/db';
@@ -15,11 +16,36 @@ const include = { nodes: { orderBy: { position: 'asc' as const }, include: {
 } } };
 type Route = Prisma.LearningRouteGetPayload<{ include: typeof include }>;
 export class LearningUpdateError extends Error {}
-export function assertReplyLearningFocus(route: { currentNodeId: string | null; nodes: Array<{ id: string }> } | null, nodeId?: string) {
-  if (!route?.currentNodeId) return;
-  if (!nodeId || !route.nodes.some((node) => node.id === nodeId) || nodeId !== route.currentNodeId) {
-    throw new LearningUpdateError('回复讨论的节点须与保存后的currentNodeId一致。保持当前节点请填learningFocusNodeId；切换时同次提交learning.node.action=learn，不把未验证节点判通过。');
+type ReplyRoute = { currentNodeId: string | null; nodes: Array<{ id: string; check?: { id: string } | null }> };
+
+/** The subject of this reply is independent from the server-selected next node. */
+export function resolveReplyLearningFocus(before: ReplyRoute | null, after: ReplyRoute | null,
+  update?: LearningUpdate, claimedNodeId?: string): string | undefined {
+  const route = update?.action === 'create' ? after : before;
+  if (!route) {
+    requireFact(!claimedNodeId, '没有有效学习路线，不能引用学习节点');
+    return undefined;
   }
+  const check = update?.action === 'update' ? update.check : undefined;
+  const evaluated = check?.action === 'evaluate' ? route.nodes.find(n => n.check?.id === check.checkId)?.id : undefined;
+  const selected = update?.action === 'update' ? update.node?.id : undefined;
+  const issued = update?.action === 'update'
+    ? update.followupCheck?.nodeId ?? (update.check?.action === 'issue' ? update.check.nodeId : undefined) : undefined;
+  // References are only accepted when tied to the current task or an explicit,
+  // validated transition. Arbitrary other nodes remain rejected.
+  const allowed = new Set([route.currentNodeId, evaluated, selected, issued].filter(Boolean));
+  if (claimedNodeId) requireFact(route.nodes.some(n => n.id === claimedNodeId) && allowed.has(claimedNodeId),
+    '回复引用了本轮未讨论的学习节点；换节点须提交明确的学习操作');
+  return claimedNodeId ?? evaluated ?? selected ?? route.currentNodeId ?? undefined;
+}
+
+/** Use inside the reply transaction; never compare a reply with its *next* focus. */
+export async function saveLearningReply(tx: Prisma.TransactionClient,
+  input: Parameters<typeof saveLearningUpdate>[1] & { replyNodeId?: string }) {
+  const before = await learningRouteView(tx, input.revisionId);
+  const saved = await saveLearningUpdate(tx, input);
+  const after = saved ?? before;
+  return { route: saved, replyNodeId: resolveReplyLearningFocus(before, after, input.update, input.replyNodeId) };
 }
 function requireFact(condition: unknown, message: string): asserts condition {
   if (!condition) throw new LearningUpdateError(message);
@@ -75,7 +101,10 @@ export async function learningRouteContext(tx: Prisma.TransactionClient, revisio
   const view = await learningRouteView(tx, revisionId);
   if (!view) return null;
   const nodes = await tx.learningRouteNode.findMany({ where: { routeId: view.id }, select: { id: true, key: true, prerequisites: true, passCriteria: true } });
-  return { ...view, criteria: nodes.map((n) => ({ nodeId: n.id, key: n.key, prerequisites: n.prerequisites, criteria: n.passCriteria })) };
+  const currentCheckId = view.nodes.find(n => n.id === view.currentNodeId)?.check?.id;
+  const currentCheck = currentCheckId ? await tx.learningCheck.findUnique({ where: { id: currentCheckId },
+    select: { id: true, nodeId: true, prompt: true, criteria: true, rubricVersion: true } }) : null;
+  return { ...view, currentCheck, criteria: nodes.map((n) => ({ nodeId: n.id, key: n.key, prerequisites: n.prerequisites, criteria: n.passCriteria })) };
 }
 
 const rank = ['independent', 'hinted', 'explained', 'solution_seen'] as const;
@@ -118,10 +147,21 @@ export function validateCriteria(raw: unknown, results: Array<{ criterionId: str
   }
 }
 
+/** Specialize the task conditions without dropping skills or weakening independence. */
+export function checkTaskCriteria(nodeCriteria: unknown, taskCriteria: unknown) {
+  const node = PassCriteria.parse(nodeCriteria), task = PassCriteria.parse(taskCriteria);
+  requireFact(task.length === node.length && task.every(c => node.some(n => n.id === c.id)),
+    '新题评分条件须覆盖节点的全部条件ID，不能新增或遗漏技能');
+  requireFact(node.every(n => !n.requiresIndependent || task.find(c => c.id === n.id)?.requiresIndependent),
+    '新题不能取消节点要求的独立作答');
+  return task;
+}
+
 async function issueCheck(tx: Prisma.TransactionClient, route: Route, nodeId: string,
-  task: { prompt: string; taskKind: string }, sourceRunId: string, messageId: string) {
+  task: { prompt: string; taskKind: string; criteria: z.infer<typeof PassCriteria> }, sourceRunId: string, messageId: string) {
   const node = route.nodes.find((n) => n.id === nodeId);
   requireFact(node && !['checked', 'skipped'].includes(node.status), '只能针对当前未通过/未跳过的节点设置验证');
+  const criteria = checkTaskCriteria(node.passCriteria, task.criteria);
   const previous = node.checks[0];
   requireFact(!previous || previous.evaluations.length > 0, '该节点已有待回答验证，请先处理，不能重复出题');
   const historical = await tx.learningCheck.findFirst({ where: { nodeId, prompt: task.prompt.trim() } });
@@ -130,8 +170,8 @@ async function issueCheck(tx: Prisma.TransactionClient, route: Route, nodeId: st
   requireFact(reply && textOf(reply.content).includes(task.prompt), '短验证任务必须原样展示在本次教学正文中');
   await tx.learningCheck.updateMany({ where: { nodeId, status: 'active' }, data: { status: 'superseded' } });
   await tx.learningCheck.create({ data: { nodeId, sourceRunId, issuedMessageId: messageId,
-    prompt: task.prompt, taskKind: task.taskKind, rubricVersion: `${route.contentProfileId}@${route.contentProfileVersion}:1`,
-    criteria: PassCriteria.parse(node.passCriteria) as Prisma.InputJsonValue } });
+    prompt: task.prompt, taskKind: task.taskKind, rubricVersion: `${route.contentProfileId}@${route.contentProfileVersion}:2`,
+    criteria: criteria as Prisma.InputJsonValue } });
 }
 
 /** Called ONLY within withActiveRun's conversation transaction, after a complete reply is available. */
@@ -139,6 +179,7 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
   revisionId: string; conversationId: string; userId: string; runId: string; userMessageId: string | null;
   messageId: string; policy: TurnPolicy; profile: ContentProfileRef; update?: LearningUpdate;
   assistance?: 'none' | 'hint' | 'explanation' | 'solution';
+  clarifyingAnswer?: boolean;
 }) {
   if (!input.userMessageId || !input.policy.subjectConfirmed) {
     requireFact(!input.update, '先确认学习范围，再保存路线'); return null;
@@ -149,6 +190,8 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
     subjectRevisionId: input.revisionId, role: 'user', status: 'complete', conversation: { userId: input.userId } } });
   requireFact(source, '学习更新缺少本轮学生原文');
   const text = textOf(source.content), update = input.update ? LearningUpdate.parse(input.update) : undefined;
+  // Clarifying notation or a missing explanation is not help on the solution.
+  if (input.clarifyingAnswer) { requireFact(!update, '作答澄清回合不能提交学习评价'); return null; }
   const eventKey = `run:${input.runId}:learning`;
   if (await tx.learningRouteEvent.findUnique({ where: { requestId: eventKey } })) return learningRouteView(tx, input.revisionId);
   let route = await tx.learningRoute.findFirst({ where: { subjectRevisionId: input.revisionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include });

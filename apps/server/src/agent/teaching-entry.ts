@@ -63,13 +63,7 @@ export function validateDiagramPlan(frame: TaskFrame, plan: { diagramSupport?: T
   return null;
 }
 
-export function validateDiagramReply(frame: TaskFrame, text: string) {
-  if (frame.diagramSupport?.status === 'unsupported' && !text.includes(frame.diagramSupport.reason)) return { ok: false as const,
-    message: '本轮图示不能可靠绘制。请在正文逐字说明plan.diagramSupport.reason中的具体限制，随后用文字解释当前关系，不声称已开始生成或已交付图文。' };
-  return null;
-}
-
-export const FIRST_GUIDANCE = '这是当前已确认对象的首次教学回复。核对只确认输入，不是请求讲义或答案。先理解学生原始困惑和已有尝试，给予针对性简短解释或提示，在有价值处留一个自然问题；不重复摸底、不强迫猜答案。学生直接要求图解时照常生成，直接概念提问可解释必要概念。后续仍卡住时可以建议图文，但必须先询问并等待学生同意；不得以教学判断直接创建讲义，也不固定问答轮数。';
+export const FIRST_GUIDANCE = '本轮是当前已确认对象的首次教学。确认只确认输入，不代表请求材料或完整答案。根据学生已给出的内容和本轮请求决定帮助方式，不重复核对或强制追加问题。';
 
 /** Only the latest completed assistant turn in the same learning focus can offer consent. */
 export function readLessonOffer(messageId: string, content: unknown, focus: TaskFrame['focus']): TaskFrame['lessonOffer'] {

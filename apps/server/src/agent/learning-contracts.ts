@@ -9,8 +9,16 @@ export const PassCriteria = z.array(z.object({
 }).strict()).min(1).max(4).superRefine((rows, ctx) => {
   if (new Set(rows.map((r) => r.id)).size !== rows.length) ctx.addIssue({ code: 'custom', message: '验证条件ID重复' });
 });
+export const CheckEvaluation = z.object({ checkId: z.string().min(1),
+        evaluation: LearningVerdict,
+        criteriaResults: z.array(z.object({ criterionId: Key, met: z.boolean(),
+          evidenceType: z.enum(['reasoning', 'application', 'comparison', 'judgment', 'self_report', 'repetition', 'unclear']),
+          quote: z.string().max(1200), feedback: z.string().trim().min(1).max(400),
+        }).strict()).min(1).max(4),
+      }).strict();
 const CheckTask = z.object({
   prompt: z.string().trim().min(4).max(1200), taskKind: z.enum(['judgment', 'explanation', 'comparison', 'application']),
+  criteria: PassCriteria.describe('本题专属评分条件，保留节点全部条件ID和独立作答要求，描述对应prompt的范围和条件；不能照抄节点的原题条件'),
 });
 const Node = z.object({
   key: Key, objective: z.string().trim().min(4).max(240),
@@ -28,13 +36,7 @@ export const LearningUpdate = z.discriminatedUnion('action', [
     node: z.object({ id: z.string().min(1), action: z.enum(['learn', 'skip', 'revisit']) }).optional(),
     check: z.discriminatedUnion('action', [
       CheckTask.extend({ action: z.literal('issue'), nodeId: z.string().min(1) }),
-      z.object({ action: z.literal('evaluate'), checkId: z.string().min(1),
-        evaluation: LearningVerdict,
-        criteriaResults: z.array(z.object({ criterionId: Key, met: z.boolean(),
-          evidenceType: z.enum(['reasoning', 'application', 'comparison', 'judgment', 'self_report', 'repetition', 'unclear']),
-          quote: z.string().max(1200), feedback: z.string().trim().min(1).max(400),
-        }).strict()).min(1).max(4),
-      }).strict(),
+      CheckEvaluation.extend({ action: z.literal('evaluate') }),
     ]).optional(),
     followupCheck: CheckTask.extend({ nodeId: z.string().min(1) }).optional(),
   }).strict(),

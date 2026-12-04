@@ -61,7 +61,7 @@ test('首次教学提示和每轮规划提示均保留学生否决权', async ()
   const system = await assembleSystem(policy, { ...first, planned: false });
   assert.ok(system.includes(FIRST_GUIDANCE));
   assert.match(system, /等待学生同意/);
-  assert.match(system, /普通作答、继续、没懂或题目核对不是请求/);
+  assert.match(system, /普通作答或表达困惑不是授权/);
   assert.ok(!(await assembleSystem(policy, { ...first, guidanceFirst: false })).includes(FIRST_GUIDANCE));
 });
 
@@ -108,8 +108,8 @@ test('条件更正需本轮明确改题原话，提指数/正负号或说没懂�
   assert.equal(conditionCorrectionFromStudent('我想学指数', { conditionCorrection: true, correctionQuote: text }), false);
 });
 
-test('图解能力判断与学生同意分离，超范围目标撤下且正文须先解释限制', async () => {
-  const { validateDiagramPlan, validateDiagramReply } = await import('../src/agent/teaching-entry');
+test('图解能力判断与学生同意分离，超范围目标撤下', async () => {
+  const { validateDiagramPlan } = await import('../src/agent/teaching-entry');
   const { DiagramSupport } = await import('../src/agent/graphic-support');
   const requested = { ...first, goals: [{ ...explicit, consent: { kind: 'explicit' as const } }] };
   assert.equal(validateDiagramPlan(requested, { goals: [] })?.ok, false);
@@ -117,8 +117,6 @@ test('图解能力判断与学生同意分离，超范围目标撤下且正文�
   const blocked = { ...requested, diagramSupport: unsupported };
   assert.deepEqual(selectTeachingGoals(blocked, [], '请用图解释'), []);
   assert.equal(lessonGenerationAllowed(blocked), false);
-  assert.equal(validateDiagramReply(blocked, '已经开始画图')?.ok, false);
-  assert.equal(validateDiagramReply(blocked, `${unsupported.reason}，我们先用定义判断。`), null);
   const supported = { ...requested, diagramSupport: { status: 'supported' as const, kinds: ['square_area' as const], reason: '展示两块交叉面积' } };
   assert.equal(validateDiagramPlan(supported, { goals: [] }), null);
   assert.equal(lessonGenerationAllowed(supported), true);

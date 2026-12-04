@@ -1,3 +1,5 @@
+import { readUnderstanding, deferAnswerJudgment, type AnswerUnderstanding } from '../agent/answer-clarification';
+import { DialogueReview } from '../agent/dialogue-review';
 import { createOpenAI } from '@ai-sdk/openai';
 import { ErrorCode, teachingReplyText, type TeachingReply } from '@luma/shared';
 import { generateText, stepCountIs, streamText, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
@@ -10,6 +12,7 @@ import { modelInputTokens, modelContextWindow, validateOutputReserve, assertCont
 import { ZodError, z } from 'zod';
 import { modelFetch, observeModelFetch, type ModelTransportObserver } from './model-fetch';
 import { publicTeachingSummary } from '../agent/public-summary';
+import { replyIntents, type ReplyIntent } from '../agent/reply-policy';
 
 /**
  * 统一模型调用层（设计文档 §4.10 / §4.14）。
@@ -39,6 +42,9 @@ export interface ModelStepTiming {
   responseHeadersMs?: number;
   firstByteMs?: number;
   firstToolInputMs?: number;
+  toolInputChunks?: number;
+  responseInputChunks?: number;
+  publishEligibleMs?: number;
   reviewAcceptedMs?: number;
   firstSummaryMs?: number;
   firstTextMs?: number;
@@ -47,8 +53,9 @@ export interface ModelStepTiming {
 }
 
 export type AgentStep =
+  | { kind: 'review'; review: import('../agent/dialogue-review').DialogueReview; usage?: TokenUsage }
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'issue'; code: string; retryable: boolean; message: string; rejectedCalls?: ToolCall[]; usage?: TokenUsage };
 
@@ -76,7 +83,10 @@ export interface NextStepOptions {
   forceRespond?: boolean;
   /** A planned first response must not silently skip classification/permissions metadata. */
   requirePlan?: boolean;
-  requireLearningFocus?: boolean;
+  requireReplyIntent?: boolean;
+  understandBeforeReply?: boolean;
+  reviewOnly?: boolean;
+  shouldPublish?: (raw: string, final?: boolean) => boolean;
   /** First problem guidance must not append a second, unrequested task. */
   allowInitialCheck?: boolean;
   onText?: (delta: string) => Promise<void>;
@@ -123,19 +133,31 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   }
 
   if (!opts.model && !hasModelCredentials()) return { kind: 'issue', code: 'MODEL_NOT_CONFIGURED', retryable: false, message: '服务端尚未配置 GPT' };
+  const plainService = opts.purpose === 'service_help' && Object.keys(opts.tools).length === 0 && !opts.requirePlan;
+  const plainTeaching = opts.purpose === 'agent' && !opts.respondGate;
+  const naturalText = (text: string) => Boolean(text.trim()) && !/^[\s]*[\[\{<`]/.test(text);
   let rawText = '', streamed = '', streamedThinking = '', args = '', respondId: string | undefined;
   let callsStarted = 0, disabled = false, gateFailure: string | undefined;
   // Some compatible providers return the forced response object's JSON as text.
   // Only the reply-only reviewer may use this representation; never infer a
   // business tool from text. Both forms pass the same schema and review gate.
   const textRespond = opts.purpose === 'math_review' && opts.forceRespond === true
-    && Object.keys(opts.tools ?? {}).length === 1 && Boolean(opts.tools?.respond) && Boolean(opts.respondGate);
+    && Object.keys(opts.tools ?? {}).length === 1 && Boolean(opts.tools?.respond) && Boolean(opts.respondGate || opts.reviewOnly);
   async function reset() { if (streamed || streamedThinking) await opts.onReset?.(); streamed = ''; streamedThinking = ''; disabled = true; }
   async function issue(code: string, message: string, usage?: TokenUsage): Promise<AgentStep> {
     if (code.startsWith('PROTOCOL')) await reset(); return { kind: 'issue', code, message, usage, retryable: !['MODEL_NOT_CONFIGURED','MODEL_AUTH','MODEL_QUOTA','MODEL_POLICY'].includes(code) };
   }
   async function publishRespond(raw: string) {
-    if (disabled) return;
+    if (disabled || (opts.shouldPublish && !opts.shouldPublish(raw))) return;
+    if (opts.understandBeforeReply) {
+      const understanding = readUnderstanding(raw);
+      if (!understanding) return;
+      if (understanding.status === 'needs_clarification') {
+        if (!streamed) { await publish('firstTextMs', understanding.question, opts.onText); streamed = understanding.question; }
+        return;
+      }
+    }
+    mark('publishEligibleMs');
     if (opts.respondGate) {
       const gate = opts.respondGate(raw);
       if (!gate.ok) { if (!gate.pending) { gateFailure = gate.message ?? '数学核验未通过'; disabled = true; } return; }
@@ -195,15 +217,15 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     } : undefined),
     system: opts.system,
     messages: opts.messages,
-    tools: opts.tools,
-    toolChoice: opts.forceRespond ? { type: 'tool', toolName: 'respond' } : 'required',
+    tools: plainService ? undefined : opts.tools,
+    toolChoice: plainService ? undefined : opts.forceRespond ? { type: 'tool', toolName: 'respond' } : 'required',
     stopWhen: stepCountIs(1),
     maxRetries: 0,
     onError: () => { /* Upstream errors may contain headers; only sanitized issues leave this adapter. */ },
     abortSignal: requestSignal,
     maxOutputTokens: outputTokens,
     providerOptions: { openai: { parallelToolCalls: false, strictJsonSchema: false, store: false,
-      ...(['agent', 'math_review'].includes(opts.purpose) && env().LUMA_MODEL_REASONING_EFFORT ? { reasoningEffort: env().LUMA_MODEL_REASONING_EFFORT } : {}),
+      ...(['agent', 'math_review', 'service_help'].includes(opts.purpose) && env().LUMA_MODEL_REASONING_EFFORT ? { reasoningEffort: env().LUMA_MODEL_REASONING_EFFORT } : {}),
       ...(opts.purpose === 'knowledge_note_design' ? { reasoningEffort: 'low' } : {}),
       ...(opts.cacheKey ? { promptCacheKey: opts.cacheKey } : {}) } },
   });
@@ -221,15 +243,19 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
           else if (part.toolName === 'respond') respondId = part.id;
           break;
         case 'tool-input-delta':
+          if (opts.timing) opts.timing.toolInputChunks = (opts.timing.toolInputChunks ?? 0) + 1;
           if (part.delta.trim()) mark('firstToolInputMs');
           if (!disabled && part.id === respondId && (opts.onText || opts.onThinkingSummary)) {
+            if (opts.timing) opts.timing.responseInputChunks = (opts.timing.responseInputChunks ?? 0) + 1;
             args += part.delta;
             await publishRespond(args);
           }
           break;
         case 'text-delta': {
           rawText += (part as { text?: string }).text ?? (part as { delta?: string }).delta ?? '';
-          if (textRespond && !callsStarted && /^\s*\{/.test(rawText)) await publishRespond(rawText);
+          if (plainService || (plainTeaching && !callsStarted && naturalText(rawText))) {
+            await publish('firstTextMs', rawText.slice(streamed.length), opts.onText); streamed = rawText;
+          } else if (textRespond && !callsStarted && /^\s*\{/.test(rawText)) await publishRespond(rawText);
           break;
         }
         case 'error':
@@ -266,6 +292,11 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
   }
   if (!['stop', 'tool-calls'].includes(finishReason)) return issue(ErrorCode.MODEL_UNAVAILABLE, '模型未完整结束，请重试', usage);
 
+  if (plainService) {
+    if (finishReason !== 'stop' || !rawText.trim() || callsStarted) return issue('PROTOCOL_SERVICE_REPLY', '服务问答必须返回完整正文', usage);
+    return { kind: 'respond', disposition: 'wait_user', text: rawText, content: [{ type: 'paragraph', text: rawText }], refs: [], assistance: 'none', usage };
+  }
+
   let calls: ToolCall[];
   try {
     const raw = await result.toolCalls;
@@ -286,6 +317,12 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       } catch { /* Incomplete/prose/wrapped JSON still fails closed below. */ }
     }
   }
+  if (calls.length === 0 && plainTeaching && !callsStarted && finishReason === 'stop' && naturalText(rawText)) {
+    // A valid natural-language answer is not a failed business operation. It
+    // cannot authorize tools or grades without their structured metadata.
+    return { kind: 'respond', metadataIncomplete: true, disposition: 'wait_user', text: rawText,
+      content: [{ type: 'paragraph', text: rawText }], refs: [], usage };
+  }
   if (calls.length === 0) {
     // 普通无工具最终文本 = 协议不合约（§4.11）
     return issue('PROTOCOL_NO_TOOL', rawText.trim() ? `模型返回了普通文本；必须通过 respond 或业务工具结束本步（首字符类型=${/^[\s]*[{[]/.test(rawText) ? 'json_like' : 'prose'}，工具调用起始数=${callsStarted}）` : `模型未返回任何工具调用（工具调用起始数=${callsStarted}）`, usage);
@@ -297,8 +334,14 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     return issue('PROTOCOL_MIXED', 'respond 不能与其他工具在同一步调用', usage);
   }
   if (respondCalls.length === 1) {
-    const base = opts.requirePlan ? respondSchema.extend({ plan: turnPlanSchema }) : respondSchema;
-    const schema = opts.requireLearningFocus ? base.extend({ learningFocusNodeId: z.string().min(1) }) : base;
+    if (opts.reviewOnly) {
+      const parsed = DialogueReview.safeParse(respondCalls[0]!.input);
+      if (!parsed.success) return issue('PROTOCOL_REVIEW', '简短复核结果格式不完整', usage);
+      return { kind: 'review', review: parsed.data, usage };
+    }
+    const replySchema = opts.requireReplyIntent ? respondSchema.extend({ replyIntent: z.enum(replyIntents) }) : respondSchema;
+    const base = opts.requirePlan ? replySchema.extend({ plan: turnPlanSchema }) : replySchema;
+    const schema = base;
     const parsed = schema.safeParse(respondCalls[0]!.input);
     if (!parsed.success) {
       const issues = parsed.error.issues.slice(0, 8).map((entry) => ({ path: entry.path.join('.'), code: entry.code, message: entry.message }));
@@ -314,7 +357,14 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       }
       mark('reviewAcceptedMs');
     }
-    const input = parsed.data;
+    let input = parsed.data;
+    if (input.understanding?.status === 'needs_clarification' || ['answer_ambiguous','reasoning_missing'].includes(input.clarification?.reason ?? '')) {
+      const clarified = deferAnswerJudgment({ ...input, kind:'respond', text:'', refs: input.refs ?? [] });
+      input = { ...input, ...clarified };
+    }
+    const replyIntent = (input as { replyIntent?: ReplyIntent }).replyIntent;
+    if (opts.shouldPublish && !opts.shouldPublish(JSON.stringify(respondCalls[0]!.input), true)) await reset();
+    else if (opts.shouldPublish) mark('publishEligibleMs');
     if (opts.allowInitialCheck === false && input.learning?.action === 'create') delete input.learning.initialCheck;
     if (input.reasoningSummary) input.reasoningSummary = publicTeachingSummary(input.reasoningSummary, true).trim() || undefined;
     // A saved check is the single source of its displayed wording. Do not ask the model
@@ -322,6 +372,10 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
     const check = input.learning?.action === 'create' ? input.learning.initialCheck
       : input.learning?.followupCheck ?? (input.learning?.check?.action === 'issue' ? input.learning.check : undefined);
     if (check && !teachingReplyText(input.content).includes(check.prompt)) input.content.push({ type: 'paragraph', text: check.prompt });
+    if (['answer_ambiguous', 'reasoning_missing'].includes(input.clarification?.reason ?? '') &&
+      input.clarification && !teachingReplyText(input.content).includes(input.clarification.question)) {
+      input.content.push({ type: 'paragraph', text: input.clarification.question });
+    }
     const text = teachingReplyText(input.content);
     if (!disabled && input.reasoningSummary?.startsWith(streamedThinking) && input.reasoningSummary.length > streamedThinking.length) {
       await publish('firstSummaryMs', input.reasoningSummary.slice(streamedThinking.length), opts.onThinkingSummary);
@@ -331,7 +385,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
     } else if (streamed && text !== streamed) await reset();
     if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
-    return { kind: 'respond', learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    return { kind: 'respond', understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');

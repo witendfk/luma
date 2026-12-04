@@ -393,7 +393,7 @@ test('归档分页失败保留已有记录；恢复防重复并同步最近列�
   archive.$dispose(); history.$dispose();
 });
 
-test('重试不重复添加学生消息；新运行分块不拼进已停止的旧回复，reset 只撤回本轮', async () => {
+test('重试不重复添加学生消息；新运行分块不拼进已停止的旧回复，reset也保留本轮正文', async () => {
   let options: any;
   const sandbox = miniappSandbox({ '@/utils/sse': { openTurnStream: (opts: any) => { options = opts; return { abort() {} }; } } }, { uni: storageMock() });
   const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
@@ -406,7 +406,7 @@ test('重试不重复添加学生消息；新运行分块不拼进已停止的�
   options.onEvent({ type: 'text.delta', runId: 'new', delta: '新的回复' });
   assert.equal(chat.messages.length, 3); assert.equal(chat.messages[1].text, '停在这里');
   options.onEvent({ type: 'text.reset', runId: 'new' });
-  assert.equal(chat.messages.length, 2); assert.equal(chat.messages[1].text, '停在这里');
+  assert.equal(chat.messages.length, 3); assert.equal(chat.messages[1].text, '停在这里'); assert.equal(chat.messages[2].text, '新的回复');
   chat.$dispose();
 });
 
@@ -503,7 +503,7 @@ test('思路增量先建助手消息，正文合并同一条；完成刷新与�
   chat.$dispose();
 });
 
-test('仅思路以及思路正文一起重置时，不留下空消息；旧流不能改写新会话思路', async () => {
+test('仅思路重置不留空消息，正文重置保留内容；旧流不能改写新会话思路', async () => {
   let stream: any;
   const sandbox = miniappSandbox({ '@/utils/sse': { openTurnStream: (options: any) => { stream = options; return { abort() {} }; } } }, { uni: storageMock() });
   const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
@@ -514,7 +514,7 @@ test('仅思路以及思路正文一起重置时，不留下空消息；旧流�
   stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '新思路' });
   stream.onEvent({ type: 'text.delta', runId: 'r', delta: '正文' });
   stream.onEvent({ type: 'text.reset', runId: 'r' }); stream.onEvent({ type: 'thinking.reset', runId: 'r' });
-  assert.equal(chat.messages.length, 1);
+  assert.equal(chat.messages.length, 2); assert.equal(chat.messages[1].text, '正文');
   chat.reset(); chat.currentId = 'new';
   stream.onEvent({ type: 'thinking.summary', runId: 'r', delta: '迟到思路' });
   assert.equal(chat.messages.length, 0); chat.$dispose();
@@ -918,4 +918,18 @@ test('流式完成后的自动refresh合并最新页，保留前插历史和旧�
   latest = [msg('last1'), msg('last2')]; await chat.refresh();
   assert.deepEqual([...chat.messages].map((m: any) => m.id), ['older', 'last1', 'last2']);
   assert.equal(chat.olderCursor, 'still-older'); assert.equal(chat.olderCount, 1); chat.$dispose();
+});
+
+test('内部重置事件不撤回可见正文，后续更正追加，网络失败保留已收内容',async()=>{
+  let stream:any;
+  const sandbox=miniappSandbox({'@/utils/sse':{openTurnStream:(options:any)=>{stream=options;return {abort(){}};}}},{uni:storageMock()});
+  const pinia=sandbox.require('pinia');pinia.setActivePinia(pinia.createPinia());
+  const chat=sandbox.load('@/stores/conversation').useConversationStore();chat.currentId='c';
+  await chat.send('我的作答');stream.onEvent({type:'run.started',runId:'r'});
+  stream.onEvent({type:'text.delta',runId:'r',delta:'原来的讲解。'});
+  stream.onEvent({type:'text.reset',runId:'r'});
+  assert.equal(chat.messages.at(-1).text,'原来的讲解。');
+  stream.onEvent({type:'text.delta',runId:'r',delta:'\n\n更正：负负得正。'});
+  stream.onEvent({type:'run.failed',runId:'r',error:{code:'MODEL_UNAVAILABLE',message:'连接中断，内容已保留',retryable:true}});
+  assert.equal(chat.messages.at(-1).text,'原来的讲解。\n\n更正：负负得正。');chat.$dispose();
 });

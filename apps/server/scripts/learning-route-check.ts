@@ -8,7 +8,7 @@ Object.assign(process.env, { NODE_ENV: 'test' });
 async function main() {
   const { db } = await import('../src/lib/db');
   const { conversationService } = await import('../src/services/conversation.service');
-  const { saveLearningUpdate, learningRouteContext, learningRouteView, actOnLearningRoute } = await import('../src/services/learning-route');
+  const { saveLearningUpdate, saveLearningReply, learningRouteContext, learningRouteView, actOnLearningRoute } = await import('../src/services/learning-route');
   const { withActiveRun } = await import('../src/agent/run-guard');
   const { MATH_PROFILE, UNCONFIGURED_PROFILE } = await import('../src/agent/content-profile');
   const { subjectService } = await import('../src/services/subject.service');
@@ -32,9 +32,12 @@ async function main() {
         role: 'assistant', status: 'complete', createdAt: new Date(stamp + 1), content: { blocks: [{ type: 'text', text: reply }], learningAssistance: 'none' } } });
       const input: Parameters<typeof saveLearningUpdate>[1] = { revisionId: s.id, conversationId: c.id, userId: user.id, runId: run.id, userMessageId: source.id,
         messageId: message.id, policy, profile: MATH_PROFILE, assistance: 'none' as const };
-      return { run, source, apply: (update?: Update, extra: Partial<typeof input> = {}) => withActiveRun(run.id, owner, (tx) => saveLearningUpdate(tx, { ...input, ...extra, update })),
+      return { run, source, applyReply: (update?: Update, replyNodeId?: string) => withActiveRun(run.id, owner, tx => saveLearningReply(tx, {...input, update, replyNodeId})),
+        apply: (update?: Update, extra: Partial<typeof input> = {}) => withActiveRun(run.id, owner, async (tx) => (await saveLearningReply(tx, { ...input, ...extra, update })).route),
         finish: () => db.agentRun.update({ where: { id: run.id }, data: { status: 'waiting_user' } }) };
     }
+    const ratioCriteria = [{ id: 'ratio', description: '能计算并解释纵向与横向变化量之比', requiresIndependent: true }];
+    const applyCriteria = [{ id: 'apply', description: '能应用到本题的新情境并解释单位时间变化量', requiresIndependent: true }];
     const prompt = '如果横向增加2，纵向增加6，变化量之比是多少？请说明含义。';
     const t1 = await turn('想理解斜率的变化率含义', prompt);
     await t1.finish();
@@ -44,30 +47,42 @@ async function main() {
     const route = (await confirmation.apply({ action: 'create', goal: '理解斜率表示的变化关系', goalQuote: '理解斜率',
       nodes: [{ key: 'ratio', objective: '用变化量之比说明变化快慢', prerequisites: [], criteria: [{ id: 'ratio', description: '能计算并解释纵向与横向变化量之比', requiresIndependent: true }] },
         { key: 'apply', objective: '在新情境中解释相同变化率', prerequisites: ['ratio'], criteria: [{ id: 'apply', description: '能应用到未示范的新情境', requiresIndependent: true }] }],
-      initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation' } }))!;
+      initialCheck: { nodeKey: 'ratio', prompt, taskKind: 'explanation', criteria: ratioCriteria } }))!;
     assert.equal(route.nodes[0]!.status, 'learning');
     assert.equal(route.currentNodeId, route.nodes[0]!.id);
     assert.equal((await confirmation.apply())?.version, route.version, '同运行重复保存不重复建路线');
     assert.equal((await db.learningRoute.findUniqueOrThrow({ where: { id: route.id } })).sourceMessageId, t1.source.id, '确认后目标引用真实原始学生消息');
     await confirmation.finish();
     assert.equal((await learningRouteContext(db, s.id))!.criteria.length, 2);
+    const clarification = await turn('这里的除法我没写清楚', '你指的是纵向除以横向，还是相反？');
+    assert.equal(await clarification.apply(undefined, { clarifyingAnswer: true }), null);
+    assert.equal((await learningRouteView(db,s.id))!.version,route.version,'澄清不更新进度或帮助级别');
+    assert.equal((await learningRouteView(db,s.id))!.nodes[0]!.check!.supportLevel,'independent');
+    await clarification.finish();
     const prompt2 = '如果纵向增加8，横向增加4，请解释变化量之比。';
     const t2 = await turn('变化量之比是3，表示横向每增加1，纵向增加3。', `你已经解释了变化率。${prompt2}`);
     const evaluate = (version: number): Update => ({ action: 'update', routeId: route.id, expectedVersion: version,
       check: { action: 'evaluate', checkId: route.nodes[0]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'ratio', evidenceType: 'reasoning', met: true,
         quote: '横向每增加1，纵向增加3', feedback: '正确说明比值含义' }] },
-      followupCheck: { nodeId: route.nodes[1]!.id, prompt: prompt2, taskKind: 'application' } });
+      followupCheck: { criteria: applyCriteria, nodeId: route.nodes[1]!.id, prompt: prompt2, taskKind: 'application' } });
     await assert.rejects(t2.apply({ ...evaluate(route.version), action: 'update', routeId: route.id, expectedVersion: route.version,
-      followupCheck: { nodeId: route.nodes[0]!.id, prompt: prompt2, taskKind: 'application' } }), /实际继续的节点/);
+      followupCheck: { criteria: applyCriteria, nodeId: route.nodes[0]!.id, prompt: prompt2, taskKind: 'application' } }), /实际继续的节点/);
     await assert.rejects(t2.apply({ ...evaluate(route.version), action: 'update', routeId: route.id, expectedVersion: route.version,
-      followupCheck: { nodeId: route.nodes[1]!.id, prompt: '这段验证任务并没有显示给学生。', taskKind: 'application' } }), /原样展示/);
+      followupCheck: { criteria: applyCriteria, nodeId: route.nodes[1]!.id, prompt: '这段验证任务并没有显示给学生。', taskKind: 'application' } }), /原样展示/);
     assert.equal(await db.learningCheckEvaluation.count({ where: { checkId: route.nodes[0]!.check!.id } }), 0, '后续题非法时旧题评价也须回滚');
     assert.equal((await learningRouteView(db, s.id))!.nodes[0]!.status, 'learning');
-    const passed = (await t2.apply(evaluate(route.version)))!;
+    await assert.rejects(t2.applyReply(evaluate(route.version), 'foreign-node'), /本轮未讨论/);
+    assert.equal(await db.learningCheckEvaluation.count({where:{checkId:route.nodes[0]!.check!.id}}),0,'外来回复节点不得落库');
+    const replyResult = await t2.applyReply(evaluate(route.version), route.nodes[0]!.id);
+    const passed = replyResult.route!;
+    assert.equal(replyResult.replyNodeId, route.nodes[0]!.id, '回复仍评价旧题，下一待学节点由程序切换');
     assert.equal(passed.nodes[0]!.status, 'checked'); assert.equal(passed.nodes[1]!.status, 'learning');
     assert.equal(passed.currentNodeId, route.nodes[1]!.id);
     assert.equal(passed.nodes[1]!.check!.prompt, prompt2, '本次推进即保存下一道题');
     assert.equal(passed.nodes[1]!.check!.supportLevel, 'independent');
+    const taskContext = (await learningRouteContext(db, s.id))!;
+    assert.deepEqual(taskContext.currentCheck!.criteria, applyCriteria, '评价读取本题评分条件而非照抄节点条件');
+    assert.equal(taskContext.currentCheck!.id, passed.nodes[1]!.check!.id);
     assert.equal(await db.learningCheckEvaluation.count({ where: { checkId: route.nodes[0]!.check!.id } }), 1);
     assert.equal((await t2.apply(evaluate(route.version)))!.version, passed.version, '同运行重复提交评价和下一题应幂等');
     assert.equal(await db.learningCheck.count({ where: { nodeId: route.nodes[1]!.id } }), 1, '重试不能重复创建下一题');
@@ -119,7 +134,7 @@ async function main() {
     await assert.rejects(returnTurn.apply({ action: 'update', routeId: route.id, expectedVersion: revisited.version,
       check: { action: 'evaluate', checkId: next.nodes[1]!.check!.id, evaluation: 'needs_review', criteriaResults: [{ criterionId: 'apply', evidenceType: 'unclear', met: false, quote: '', feedback: '不能评价旧题' }] } }), /当前有效/);
     const returning = (await returnTurn.apply({ action: 'update', routeId: route.id, expectedVersion: revisited.version,
-      check: { action: 'issue', nodeId: route.nodes[1]!.id, prompt: returnPrompt, taskKind: 'application' } }))!;
+      check: { action: 'issue', criteria: applyCriteria, nodeId: route.nodes[1]!.id, prompt: returnPrompt, taskKind: 'application' } }))!;
     await returnTurn.finish();
     assert.notEqual(returning.nodes[1]!.check!.id, next.nodes[1]!.check!.id);
 
@@ -137,12 +152,12 @@ async function main() {
 
     const duplicate = await turn('重新验证第一步', prompt);
     await assert.rejects(duplicate.apply({ action: 'update', routeId: route.id, expectedVersion: relearning.version,
-      check: { action: 'issue', nodeId: route.nodes[0]!.id, prompt, taskKind: 'explanation' } }), /不能复用原题/);
+      check: { action: 'issue', criteria: ratioCriteria, nodeId: route.nodes[0]!.id, prompt, taskKind: 'explanation' } }), /不能复用原题/);
     await duplicate.finish();
     const retryPrompt = '步行路程每3分钟增加240米，请解释单位时间的变化量。';
     const fresh = await turn('换一个没做过的例子', retryPrompt);
     const recheck = (await fresh.apply({ action: 'update', routeId: route.id, expectedVersion: relearning.version,
-      check: { action: 'issue', nodeId: route.nodes[0]!.id, prompt: retryPrompt, taskKind: 'application' } }))!;
+      check: { action: 'issue', criteria: ratioCriteria, nodeId: route.nodes[0]!.id, prompt: retryPrompt, taskKind: 'application' } }))!;
     await fresh.finish();
     const corrected = await turn('每分钟增加80米，因为240除以3等于80。', '你给出了单位时间的变化量。');
     const repassed = (await corrected.apply({ action: 'update', routeId: route.id, expectedVersion: recheck.version,
@@ -182,7 +197,7 @@ async function main() {
       check: helpedEvaluation }), /独立完成/);
     const freshApplicationRoute = (await correctedWithHelp.apply({ action: 'update', routeId: route.id, expectedVersion: uncertain.version,
       check: { ...helpedEvaluation, evaluation: 'insufficient_evidence' },
-      followupCheck: { nodeId: route.nodes[1]!.id, prompt: freshApplication, taskKind: 'application' } }, { assistance: 'explanation' }))!;
+      followupCheck: { criteria: applyCriteria, nodeId: route.nodes[1]!.id, prompt: freshApplication, taskKind: 'application' } }, { assistance: 'explanation' }))!;
     await correctedWithHelp.finish();
     assert.equal(freshApplicationRoute.nodes[1]!.status, 'needs_review');
     assert.equal(freshApplicationRoute.nodes[1]!.check!.supportLevel, 'independent', '旧题得到帮助不污染未示范的新题');

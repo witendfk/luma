@@ -22,6 +22,10 @@ export class ModelBudgetError extends ApiError {
  */
 
 export interface RunCounters {
+  /** Internal validation diagnostic; no model prose or private reasoning. */
+  reviewFailure?: string;
+  learningFailure?: { message: string; replyNodeId?: string; operation?: string; checkAction?: string };
+  replyPolicy?: { mode: 'service_help' | 'direct' | 'exact_check' | 'independent_review' | 'compact_review'; intent?: string };
   timing?: { firstTeachingEmittedAt?: number; firstTeachingMs?: number; firstSummaryMs?: number; summaryChunks?: number; textChunks?: number; replyCompletedAt?: number };
   /** 主 Agent 决策步骤 */
   decisions: number;
