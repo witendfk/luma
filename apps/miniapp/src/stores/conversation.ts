@@ -15,6 +15,7 @@ export const useConversationStore = defineStore('conversation', () => {
   // 服务端每页只返回最新 30 条：olderCursor 是上一页的游标，olderCount 是列表前方已前插的更早消息条数。
   const savingLearningRunId = ref<string | null>(null);
   const learningRecordError = ref('');
+  const attemptedLearningSaves = new Set<string>();
   const olderCursor = ref<string | null>(null);
   const olderCount = ref(0);
   const loadingOlder = ref(false);
@@ -88,6 +89,7 @@ export const useConversationStore = defineStore('conversation', () => {
     archivedAt.value = null;
     messages.value = [];
     savingLearningRunId.value = null; learningRecordError.value = '';
+    attemptedLearningSaves.clear();
     thinkingSummaries.value = {};
     olderCursor.value = null; olderCount.value = 0; loadingOlder.value = false; olderSubjectId = undefined;
     subject.value = null;
@@ -154,6 +156,14 @@ export const useConversationStore = defineStore('conversation', () => {
       messages.value = [...loaded, ...latest];
       if (!sameScope) olderCursor.value = history.nextCursor;
       olderSubjectId = subjectId; olderCount.value = loaded.length;
+    }
+    // One save-only recovery for the current completed reply; never replay old
+    // candidates after a newer student turn or block the composer on metadata.
+    const latestMessage = messages.value.at(-1);
+    if (!detail.activeRun && latestMessage?.role === 'assistant' && latestMessage.learningRecord?.status === 'pending'
+      && latestMessage.learningRecord.retryable && latestMessage.runId && !attemptedLearningSaves.has(latestMessage.runId)) {
+      attemptedLearningSaves.add(latestMessage.runId);
+      void saveLearningRecord(latestMessage.runId);
     }
   }
 
@@ -293,7 +303,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   async function send(text: string, action?: TurnRequest['action'], subjectType: 'question' | 'knowledge' = 'question', intent?: api.LearningIntent, retryInput?: Partial<TurnRequest>, focus?: Pick<TurnRequest, 'artifactId' | 'artifactVersion' | 'sectionId' | 'attemptId' | 'exerciseId' | 'practiceMode'>): Promise<void> {
-    if (savingLearningRunId.value || generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
+    if (generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
     const version = openVersion, session = sessionVersion(), turn = ++turnVersion;
     const sentAt = Date.now(); let firstVisible = false;
     messageVersion += 1;
@@ -371,6 +381,7 @@ export const useConversationStore = defineStore('conversation', () => {
         }
       };
       lastTurn = { requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, text, action,
+        learningCheckId: learningRoute.value?.nodes.find(n => n.id === learningRoute.value?.currentNodeId)?.check?.id,
         subjectId: activeSubjectId.value ?? undefined, expectedRevision: subject.value?.version, ...focus, ...retryInput };
       setStream(openTurnStream({
         conversationId: currentId.value!,
@@ -522,14 +533,14 @@ export const useConversationStore = defineStore('conversation', () => {
     learningRoute.value = next;
   }
 
-  async function actOnRoute(action: 'pause' | 'resume' | 'skip' | 'revisit', nodeId?: string): Promise<void> {
+  async function actOnRoute(action: 'pause' | 'resume' | 'skip' | 'revisit' | 'resume_check', nodeId?: string, checkId?: string): Promise<void> {
     const route = learningRoute.value, id = currentId.value, object = activeSubjectId.value;
     if (!route || !id || !object || updatingRoute.value || generating.value || waitingJob.value || stopping.value || switchingSubject.value || editingSubject.value) return;
     const version = openVersion, session = sessionVersion();
     updatingRoute.value = true;
     try {
       const next = await api.updateLearningRoute(id, object, { requestId: `route_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        routeId: route.id, expectedVersion: route.version, action, nodeId });
+        routeId: route.id, expectedVersion: route.version, action, nodeId, checkId });
       if (version === openVersion && session === sessionVersion() && activeSubjectId.value === object) applyLearningRoute(next);
     } catch (err) {
       if (version === openVersion && session === sessionVersion() && activeSubjectId.value === object) await refresh(false).catch(() => {});

@@ -16,7 +16,7 @@ export function initialReadback(text: string, messageId: string): TaskFrame['rea
   // Reporting that a lesson was read is current evidence, not a request to recover
   // a missing historical statement. Preserve any separate actual history question.
   const reference = text.replace(/(?:刚才|之前|先前|上次)(?:已经|已|也)?(?:看过|看完|读过|读完|听过|听完)(?:了)?(?:这份|那份|该)?(?:讲解|讲义|解析|图解)(?:了)?/gu, '');
-  return /(?:前面|之前|先前|早先|上次|刚才).{0,24}(方法|条件|要求|例子|讲法|说|讲|提到|讨论|改|没懂|不懂)|(?:按照|根据|延续).{0,8}(?:之前|前面|刚才)|第[一二三123]种方法/u.test(reference)
+  return /(?:前面|之前|先前|早先|上次|刚才)[^，。；：！？,.!?;:\n]{0,24}(方法|条件|要求|例子|讲法|说|讲|提到|讨论|改|没懂|不懂)|(?:按照|根据|延续)[^，。；：！？,.!?;:\n]{0,8}(?:之前|前面|刚才)|第[一二三123]种方法/u.test(reference)
     ? { reason: 'history_reference', status: 'pending', triggerMessageId: messageId, sourceMessageIds: [], candidateMessageIds: [], ranges: {} } : undefined;
 }
 

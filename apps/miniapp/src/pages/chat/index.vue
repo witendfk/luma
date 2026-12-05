@@ -14,6 +14,7 @@ import { computed, getCurrentInstance, nextTick, ref, watch } from 'vue';
 import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app';
 import { materialTaskAnchors, type MaterialTaskView, type TurnRequest } from '@luma/shared';
 import MessageBubble from '@/components/MessageBubble.vue';
+import ThinkingIndicator from '@/components/ThinkingIndicator.vue';
 import StudyText from '@/components/StudyText.vue';
 import { studyPreview } from '@/utils/study-content';
 import LearningCompletion from '@/components/LearningCompletion.vue';
@@ -42,10 +43,11 @@ const progressLabel = computed(() => {
     };
     return labels[store.progressTool] ?? '正在处理本轮学习任务…';
   }
-  return store.progressPhase === 'preparing' ? '正在整理题目和学习上下文…' : '正在生成教学回复…';
+  return store.progressPhase === 'preparing' ? '正在理解你的问题…' : '正在思考怎样帮你理解…';
 });
-async function routeAction(action: 'pause' | 'resume' | 'skip' | 'revisit', nodeId?: string): Promise<void> {
-  try { await store.actOnRoute(action, nodeId); }
+async function routeAction(action: 'pause' | 'resume' | 'skip' | 'revisit' | 'resume_check', nodeId?: string, checkId?: string): Promise<void> {
+  if (action === 'resume_check' && draft.value.trim()) { uni.showToast({ title: '输入已保留，请先发送或清空再换题', icon: 'none' }); return; }
+  try { await store.actOnRoute(action, nodeId, checkId); }
   catch (err) { uni.showToast({ title: err instanceof Error ? err.message : '进度暂未更新，请重试', icon: 'none' }); }
 }
 function continueRoute(objective: string): void {
@@ -450,11 +452,6 @@ function simulate(): void {
         <view v-if="!store.messages.length && !store.subject && !previewMeta && !store.recognition" class="empty"><text class="empty-symbol">✳</text><text>从你卡住的那一步，开始。</text><text class="empty-caption">写下题目或知识点，我陪你一起想。</text></view>
         <view v-for="msg in store.messages" :key="msg.id" :id="`msg-${msg.id}`">
           <MessageBubble :role="msg.role" :text="msg.text" :reasoning-summary="msg.reasoningSummary" :reply="msg.reply" :diagrams="msg.diagrams" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
-          <view v-if="msg.learningRecord?.status === 'pending'" class="learning-record-notice">
-            <text>这条回复和你的作答已保留，学习进度尚未登记。可以继续讨论，无需重答。</text>
-            <button v-if="msg.learningRecord.retryable && msg.runId" :disabled="store.generating || store.waitingJob || !!store.savingLearningRunId" @tap="store.saveLearningRecord(msg.runId)">{{ store.savingLearningRunId === msg.runId ? '正在保存…' : '重试保存进度' }}</button>
-            <text v-if="store.learningRecordError">{{ store.learningRecordError }}</text>
-          </view>
           <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id"
             :has-task="store.materialTasks.some(t => t.type === 'summary_card' && t.runId === msg.completion?.runId)"
             :disabled="msg.completion.subjectRevisionId !== store.subject?.id"
@@ -471,7 +468,7 @@ function simulate(): void {
           <text class="check-note">{{ store.subject.version > 1 ? '后续讲解与练习将依据修改后的内容。' : isKnowledge ? '确认要学习的内容，不清楚的范围可以先补充。' : '请检查题干、公式和已知条件。' }}</text>
           <text v-for="(item, index) in uncertainties" :key="index" class="check-note">待核对：{{ item }}</text><view class="confirmation-actions"><button class="edit-action" :disabled="busy || store.generating || store.editingSubject" @tap="edit">{{ isKnowledge ? '补充内容' : '修改题目' }}</button><button class="confirm-action" :disabled="busy || store.generating || store.editingSubject" @tap="onConfirm">{{ busy ? '正在确认…' : confirmLabel }}</button></view>
         </view>
-        <view v-if="store.generating && !streaming && !store.reconnecting" class="progress-state"><view class="pulse" /><text>Luma {{ progressLabel }}</text></view>
+        <ThinkingIndicator v-if="store.generating && !streaming && !store.reconnecting" :label="progressLabel" />
         <view v-if="store.waitingJob && !currentTaskPending && !store.reconnecting" class="progress-state"><view class="pulse" /><text>Luma 正在整理回复…</text></view>
         <view v-if="store.reconnecting" class="progress-state"><view class="pulse" /><text>正在重新连接，核对已保存的回复…</text></view>
         <view v-if="store.error && !store.reconnecting" class="error"><text>{{ store.error }}</text><text class="error-caption">已完成的对话仍会保留。</text><button v-if="store.needsReconnect" class="retry-link" @tap="store.reconnect">重新连接</button><button v-else-if="store.retryRunId && !store.generating && !store.waitingJob" class="retry-link" @tap="store.retry">重新生成这次回复</button></view>
@@ -484,7 +481,7 @@ function simulate(): void {
       <button v-if="newOutput" class="new-output" @tap="scrollToEnd">查看新回复 ↓</button>
       <view class="composer">
         <textarea v-model="draft" class="input" :maxlength="2000" :focus="focused" placeholder="写下你的思路，或继续追问…" placeholder-style="color:#a0ad92;font-size:14px" :show-confirm-bar="false" :adjust-position="false" :disabled="menuOpen || accountOpen || editorOpen" @blur="focused = false" @keyboardheightchange="keyboardHeight = editorOpen ? 0 : $event.detail.height" />
-        <view class="composer-bar"><button class="upload" @tap="upload"><LumaIcon name="plus" :size="14" /><text>上传过程</text></button><button class="send" :disabled="!draft.trim() || !!store.savingLearningRunId || store.reconnecting || store.needsReconnect || store.waitingJob || store.generating || store.stopping || store.editingSubject || store.confirmingSubject" aria-label="发送消息" @tap="onSend"><LumaIcon name="arrow-up" white :size="21" /></button></view>
+        <view class="composer-bar"><button class="upload" @tap="upload"><LumaIcon name="plus" :size="14" /><text>上传过程</text></button><button class="send" :disabled="!draft.trim() || store.reconnecting || store.needsReconnect || store.waitingJob || store.generating || store.stopping || store.editingSubject || store.confirmingSubject" aria-label="发送消息" @tap="onSend"><LumaIcon name="arrow-up" white :size="21" /></button></view>
       </view>
     </view>
     <AccountPanel :open="accountOpen" @close="accountOpen = false" />
@@ -495,10 +492,6 @@ function simulate(): void {
 </template>
 
 <style scoped>
-.learning-record-notice { margin:0 0 28rpx 68rpx; color:#8b927f; font-size:22rpx; line-height:1.8; }
-.learning-record-notice text { display:block; }
-.learning-record-notice button { display:inline-block; margin:8rpx 0 0; padding:8rpx 0; border:0; background:transparent; color:#617b55; font-size:23rpx; }
-.learning-record-notice button::after { border:0; }
 .chat-page { display:flex; flex-direction:column; box-sizing:border-box; background:#f8f7f2; color:#354a37; overflow:hidden; }
 .chat-page button { margin:0; padding:0; border:0; background:transparent; font-weight:400; line-height:1.6; }
 .chat-page button::after { border:0; }

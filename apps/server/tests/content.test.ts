@@ -17,7 +17,7 @@ test('流式公式只排版闭合内容，未闭合分式不被误识别为单�
   const fallback = await renderContent('这一小步正确。\n\nformula: \\frac{6}{1\\times2}=3');
   assert.ok(fallback.some(block => block.kind === 'formula' && block.src?.startsWith('data:image/')));
 });
-import { graphicSvg, presentDiagram, renderGraphic } from '../src/lib/teaching-graphic';
+import { fitGraphicViewport, graphicSvg, presentDiagram, renderGraphic } from '../src/lib/teaching-graphic';
 import { parseLesson } from '../src/jobs/lesson.task';
 import { applyLessonRepair } from '../src/jobs/lesson-revision';
 
@@ -242,4 +242,23 @@ test('消息属性尚未到达时正文不崩溃，随后可正常显示步骤',
 test('绘图视窗允许坐标轴位于边缘，错误反馈指出具体视窗约束', () => {
   assert.doesNotThrow(() => graphicSvg({ kind: 'quadratic', a: 1, b: -4, c: 3, caption: '参考图', revealValues: false, bounds: { xMin: 0, xMax: 5, yMin: -2, yMax: 8 } }));
   assert.throws(() => graphicSvg({ kind: 'quadratic', a: 1, b: -4, c: 3, caption: '范围无效', revealValues: false, bounds: { xMin: 0, xMax: 5, yMin: -1, yMax: 8 } }), /视窗.*顶点/);
+});
+
+
+test('二次图只调整显示视窗，完整保留函数和研究区间，端点不再裁切', async () => {
+  const input = TeachingGraphic.parse({ kind: 'quadratic', a: 1, b: -4, c: 5,
+    caption: '到对称轴的距离', bounds: { xMin: 0, xMax: 4, yMin: 1, yMax: 5 },
+    interval: { min: -1, max: 5, leftClosed: true, rightClosed: false } });
+  const fitted = fitGraphicViewport(input);
+  assert.equal(fitted.kind, 'quadratic');
+  if (fitted.kind !== 'quadratic' || input.kind !== 'quadratic') return;
+  assert.deepEqual(fitted.interval, input.interval);
+  assert.deepEqual([fitted.a, fitted.b, fitted.c], [1, -4, 5]);
+  assert.ok(fitted.bounds.yMin < 0 && fitted.bounds.yMax > 10);
+  assert.ok(fitted.bounds.xMin < -1 && fitted.bounds.xMax > 5);
+  assert.doesNotThrow(() => graphicSvg(fitted));
+  const image = await sharp(await renderGraphic(fitted)).metadata();
+  assert.ok(image.width && image.height);
+  assert.equal(input.bounds.yMin, 1);
+  assert.deepEqual(fitGraphicViewport(fitted), fitted);
 });

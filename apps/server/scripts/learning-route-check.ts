@@ -24,12 +24,14 @@ async function main() {
     let stamp = Date.now() - 100_000;
     async function turn(text: string, reply: string) {
       stamp += 100;
+      const view = await learningRouteView(db, s.id);
+      const learningCheckId = view?.nodes.find(n => n.id === view.currentNodeId)?.check?.id;
       const source = await db.message.create({ data: { conversationId: c.id, subjectId: s.subjectId, subjectRevisionId: s.id,
-        role: 'user', status: 'complete', createdAt: new Date(stamp), content: { blocks: [{ type: 'text', text }] } } });
+        role: 'user', status: 'complete', createdAt: new Date(stamp), content: { blocks: [{ type: 'text', text }], ...(learningCheckId ? { learningCheckId } : {}) } } });
       const run = await db.agentRun.create({ data: { conversationId: c.id, subjectId: s.subjectId, subjectRevisionId: s.id,
         userMessageId: source.id, requestId: randomUUID(), status: 'running', leaseBy: owner, leaseUntil: until, deadlineAt: until, promptVersion: 'learning-check' } });
       const message = await db.message.create({ data: { conversationId: c.id, subjectId: s.subjectId, subjectRevisionId: s.id, runId: run.id,
-        role: 'assistant', status: 'complete', createdAt: new Date(stamp + 1), content: { blocks: [{ type: 'text', text: reply }], learningAssistance: 'none' } } });
+        role: 'assistant', status: 'complete', createdAt: new Date(stamp + 1), content: { blocks: [{ type: 'text', text: reply }], learningAssistance: 'none', ...(learningCheckId ? { learningCheckId } : {}) } } });
       const input: Parameters<typeof saveLearningUpdate>[1] = { revisionId: s.id, conversationId: c.id, userId: user.id, runId: run.id, userMessageId: source.id,
         messageId: message.id, policy, profile: MATH_PROFILE, assistance: 'none' as const };
       return { run, source, applyReply: (update?: Update, replyNodeId?: string) => withActiveRun(run.id, owner, tx => saveLearningReply(tx, {...input, update, replyNodeId})),
@@ -99,24 +101,28 @@ async function main() {
     await db.message.updateMany({ where: { runId: interrupted.run.id, role: 'assistant' }, data: { status: 'incomplete' } });
     await db.agentRun.update({ where: { id: interrupted.run.id }, data: { status: 'cancelled' } });
     const afterInterruption = await turn('变化量之比是2', '先核对帮助记录。');
-    await assert.rejects(afterInterruption.apply({ action: 'update', routeId: route.id, expectedVersion: next.version,
-      check: { action: 'evaluate', checkId: next.nodes[1]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'apply', evidenceType: 'application', met: true, quote: '变化量之比是2', feedback: '正确' }] } }), /复述/);
+    const interruptedSaved = (await afterInterruption.apply({ action: 'update', routeId: route.id, expectedVersion: next.version,
+      check: { action: 'evaluate', checkId: next.nodes[1]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'apply', evidenceType: 'application', met: true, quote: '变化量之比是2', feedback: '正确' }] } }))!;
+    assert.equal(interruptedSaved.nodes[1]!.check!.evaluation, 'insufficient_evidence', '正确作答保存为独立依据不足，不因曾中断的帮助拒绝记录');
     await afterInterruption.finish();
     const hint = await turn('给我讲解一下', '先计算8除以4。');
-    const helped = (await hint.apply(undefined, { assistance: 'explanation' }))!;
+    const helped = await hint.apply(undefined, { assistance: 'explanation' }) ?? (await learningRouteView(db, s.id))!;
     assert.equal(helped.nodes[1]!.check!.supportLevel, 'explained');
     await hint.finish();
     const replay = await turn('变化量之比是2', '这次不能当作独立验证。');
-    await assert.rejects(replay.apply({ action: 'update', routeId: route.id, expectedVersion: helped.version,
-      check: { action: 'evaluate', checkId: next.nodes[1]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'apply', evidenceType: 'application', met: true, quote: '变化量之比是2', feedback: '正确' }] } }), /复述/);
-    assert.equal((await learningRouteView(db, s.id))!.nodes[1]!.status, 'learning', '非法评价事务回滚');
-    await assert.rejects(replay.apply({ action: 'update', routeId: route.id, expectedVersion: helped.version,
+    const replaySaved = (await replay.apply({ action: 'update', routeId: route.id, expectedVersion: helped.version,
+      check: { action: 'evaluate', checkId: next.nodes[1]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'apply', evidenceType: 'application', met: true, quote: '变化量之比是2', feedback: '正确' }] } }))!;
+    assert.equal(replaySaved.nodes[1]!.check!.evaluation, 'insufficient_evidence');
+    assert.equal((await learningRouteView(db, s.id))!.nodes[1]!.status, 'learning', '保存帮助后作答，不冒充独立通过');
+    const foreignReplay = await turn('伪造的学生回答', '不能评价别的题。');
+    await assert.rejects(foreignReplay.apply({ action: 'update', routeId: route.id, expectedVersion: replaySaved.version,
       check: { action: 'evaluate', checkId: route.nodes[0]!.check!.id, evaluation: 'pass', criteriaResults: [{ criterionId: 'ratio', evidenceType: 'reasoning', met: true, quote: '伪造的学生回答', feedback: '不应写入' }] } }), /只读|实际回答|当前有效/);
-    await assert.rejects(replay.apply({ action: 'update', routeId: route.id, expectedVersion: helped.version }, { profile: UNCONFIGURED_PROFILE }), /未配置|当前内容/);
+    await assert.rejects(foreignReplay.apply({ action: 'update', routeId: route.id, expectedVersion: replaySaved.version }, { profile: UNCONFIGURED_PROFILE }), /未配置|当前内容/);
+    await foreignReplay.finish();
     await db.agentRun.update({ where: { id: replay.run.id }, data: { status: 'cancelled' } });
     await assert.rejects(replay.apply(), /停止/);
     const skipped = (await actOnLearningRoute(user.id, c.id, s.subjectId, { requestId: randomUUID(), routeId: route.id,
-      expectedVersion: helped.version, action: 'skip', nodeId: route.nodes[1]!.id }))!;
+      expectedVersion: replaySaved.version, action: 'skip', nodeId: route.nodes[1]!.id }))!;
     assert.equal(skipped.nodes[1]!.status, 'skipped');
     assert.equal(skipped.nodes.filter((n) => n.status === 'checked').length, 1, '跳过不计作验证通过');
     assert.equal(skipped.currentNodeId, null, '全部通过或跳过后没有伪造当前节点');
@@ -193,12 +199,11 @@ async function main() {
     const helpedEvaluation = { action: 'evaluate' as const, checkId: applicationCheck.id, evaluation: 'pass' as const, criteriaResults: [
       { criterionId: 'apply', met: true, evidenceType: 'application' as const, quote: '每分钟升高3厘米', feedback: '正确解释了单位时间的变化量' },
     ] };
-    await assert.rejects(correctedWithHelp.apply({ action: 'update', routeId: route.id, expectedVersion: uncertain.version,
-      check: helpedEvaluation }), /独立完成/);
     const freshApplicationRoute = (await correctedWithHelp.apply({ action: 'update', routeId: route.id, expectedVersion: uncertain.version,
-      check: { ...helpedEvaluation, evaluation: 'insufficient_evidence' },
+      check: helpedEvaluation,
       followupCheck: { criteria: applyCriteria, nodeId: route.nodes[1]!.id, prompt: freshApplication, taskKind: 'application' } }, { assistance: 'explanation' }))!;
     await correctedWithHelp.finish();
+    assert.equal((await db.learningCheckEvaluation.findFirstOrThrow({ where: { runId: correctedWithHelp.run.id } })).evaluation, 'insufficient_evidence', '帮助后修正保存且可原子交付新验证');
     assert.equal(freshApplicationRoute.nodes[1]!.status, 'needs_review');
     assert.equal(freshApplicationRoute.nodes[1]!.check!.supportLevel, 'independent', '旧题得到帮助不污染未示范的新题');
     assert.equal((await db.learningCheck.findUniqueOrThrow({ where: { id: applicationCheck.id } })).supportLevel, 'hinted', '旧题帮助仍保留');

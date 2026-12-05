@@ -11,6 +11,7 @@ import { db } from '../lib/db';
 import { env } from '../lib/env';
 import type { EventEmitter } from '../lib/sse';
 import { nextAgentStep, type AgentStep, type ModelMessage, type ModelStepTiming, type ToolCall } from '../lib/model';
+import type { LanguageModel } from 'ai';
 import { assembleSystem, learningData, budgetContext, ContextBudgetError } from './context';
 import {
   clearFailure,
@@ -58,7 +59,8 @@ import { learningReplyText } from './learning-reply';
 
 const asJson = (value: unknown): Prisma.InputJsonValue => value as Prisma.InputJsonValue;
 
-export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSignal): Promise<void> {
+/** Model dependency is server-only, used by offline requirement flow tests. */
+export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSignal, dependencies: { model?: LanguageModel } = {}): Promise<void> {
   const owner = `drive-${randomUUID()}`;
   // 原子领取会话执行权与运行租约；抢不到即退出（§4.12 claim）
   const claimed = await db.agentRun.updateMany({
@@ -103,10 +105,13 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
   let savedAt = 0, savedLength = 0, savedThinkingLength = 0;
   async function savePartial(text: string) {
     await withActiveRun(runId, owner, async (tx) => {
-      const content = { blocks: [{ type: 'text', text }], ...(partialThinking ? { reasoningSummary: partialThinking } : {}) };
+      const run = await tx.agentRun.findUniqueOrThrow({ where: { id: runId } });
+      const source = run.userMessageId ? await tx.message.findUnique({ where: { id: run.userMessageId }, select: { content: true } }) : null;
+      const learningCheckId = (source?.content as { learningCheckId?: string } | null)?.learningCheckId;
+      const content = { blocks: [{ type: 'text', text }], ...(partialThinking ? { reasoningSummary: partialThinking } : {}),
+        ...(learningCheckId ? { learningCheckId } : {}) };
       if (partialMessageId) await tx.message.update({ where: { id: partialMessageId }, data: { content } });
       else {
-        const run = await tx.agentRun.findUniqueOrThrow({ where: { id: runId } });
         const row = await tx.message.create({ data: { conversationId: run.conversationId, subjectId: run.subjectId,
           subjectRevisionId: run.subjectRevisionId, runId, role: 'assistant', status: 'incomplete', content } });
         partialMessageId = row.id;
@@ -268,7 +273,6 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
       ]);
 
       const acknowledgement = /^(?:我懂了|懂了|明白了)[。！!\s]*$/.test(studentText.trim());
-      const allowInitialCheck = !taskFrame.guidanceFirst || /(?:验证|检验|测试|考考|测测).{0,10}(?:我|会|理解)|(?:我|理解).{0,8}(?:验证|检验|测试)/u.test(studentText);
       const understandingRequired = !serviceText && !env().LUMA_MOCK_AGENT && usesTeachingReplyPolicy(studentText, Boolean(taskFrame.guidanceFirst), policy.subjectConfirmed, taskFrame.contentProfile?.id);
       const sourcedSystem = taskFrame.readback?.sourceRouteIds?.length
         ? `${baseSystem}\n本轮自动召回已读到匹配当前知识目标的本人历史路线来源：${JSON.stringify(taskFrame.readback.sourceRouteIds)}。当前readback.status=read；只接续已提供的一般方法，不再为这一次一般续学搜索当前空会话。若追问具体旧题条件/原话仍须回读或澄清，不继承旧通过结论。`
@@ -317,7 +321,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         onReset: async () => { noticeEmitted = false; await resetPartial(); },
       };
       const modelTiming: ModelStepTiming = {};
-      let step = await nextAgentStep({ purpose, allowInitialCheck, requirePlan: planning, timing: modelTiming, system, messages: context.messages, tools, forceRespond: acknowledgement,
+      let step = await nextAgentStep({ model: dependencies.model, purpose, requirePlan: planning, timing: modelTiming, system, messages: context.messages, tools, forceRespond: acknowledgement,
         cacheKey: prefixCacheKey(conversation.userId, run.conversationId), abortSignal: controller.signal,
         requireReplyIntent: understandingRequired, understandBeforeReply: understandingRequired,
         ...publicStream,
@@ -399,6 +403,8 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
 
       if (step.kind === 'respond') {
         let reply = step;
+        if (reply.recordWarnings?.length) counters.recordWarnings = reply.recordWarnings;
+        if (reply.metadataError) counters.recordWarnings = [...(counters.recordWarnings ?? []), reply.metadataError];
         if (taskFrame.backgroundMaterials && !taskFrame.conditionCorrection && taskFrame.readback?.status !== 'pending') {
           const pending = taskFrame.goals.filter((g) => !g.startedJobId && !g.completedArtifactId && !g.failure);
           if (pending.length) {
@@ -424,7 +430,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           }
         }
         const requiresEvidence = taskFrame.conditionCorrection || taskFrame.readback?.status === 'pending';
-        const validation = reply.metadataIncomplete ? { ok: true as const } : (requiresEvidence && reply.learning ? { ok: false as const, message: '先回读/澄清或确认题干更正，不得同时保存学习路线或验证结果' } : validateReadback(taskFrame, reply) ?? (requiresEvidence ? { ok: true as const } : (isAnswerClarification(reply) || reply.metadataIncomplete ? { ok: true as const } : validateLearningIntent(taskFrame, policy, reply.learning) ?? await validateRespond(reply.disposition, taskFrame))));
+        const validation = reply.metadataIncomplete ? { ok: true as const } : (requiresEvidence && reply.learning ? { ok: false as const, message: '先回读/澄清或确认题干更正，不得同时保存学习路线或验证结果' } : validateReadback(taskFrame, reply) ?? (requiresEvidence ? { ok: true as const } : (isAnswerClarification(reply) || reply.metadataIncomplete ? { ok: true as const } : await validateRespond(reply.disposition, taskFrame))));
         if (!validation.ok) {
           // finish 条件不满足：协议校正，有限次（§4.11）
           await resetPartial();
@@ -470,10 +476,20 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         const nextStatus = reply.disposition === 'finish' ? 'completed' : 'waiting_user';
         let route: Awaited<ReturnType<typeof saveLearningUpdate>> = null;
         let completion: Awaited<ReturnType<typeof recordLearningCompletion>> = null;
-        let progressDeferred = false;
+        const missingLearning = !requiresEvidence && !isAnswerClarification(reply)
+          ? validateLearningIntent(taskFrame, policy, reply.learning) : null;
+        let progressDeferred = Boolean(missingLearning || (reply.metadataIncomplete && !reply.learning) || reply.learningIncomplete);
+        if (missingLearning) {
+          counters.learningFailure = { message: missingLearning.message };
+          // No candidate exists to save again. Keep the reply, and let the next student
+          // turn resume the unregistered route without another model call here.
+          publicText = visibleText;
+          blocks[0] = { type: 'text', text: publicText };
+        }
         for (;;) {
         try { await withActiveRun(runId, owner, async (tx) => {
           const data = { content: { blocks, ...(reply.reasoningSummary ? { reasoningSummary: reply.reasoningSummary } : partialThinking ? { reasoningSummary: partialThinking } : {}), ...(inlineDiagrams.length ? { inlineDiagrams } : {}), ...(reply.content ? { reply: publicText === reply.text ? reply.content : [{ type: 'paragraph', text: publicText }] } : {}), focus: taskFrame.focus ?? {}, containsSolution: policy.allowSolution,
+            ...((requestMessage?.content as { learningCheckId?: string } | null)?.learningCheckId ? { learningCheckId: (requestMessage!.content as { learningCheckId: string }).learningCheckId } : {}),
             ...(progressDeferred ? { learningRecord: { status: 'pending', retryable: Boolean(counters.pendingLearning) } } : {}),
             ...(reply.metadataIncomplete ? { metadataIncomplete: true } : {}),
             ...(reply.understanding ? { understanding: reply.understanding } : {}),
@@ -523,7 +539,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           progressDeferred = true;
           route = null; completion = null;
           // Retain the exact candidate for a save-only retry. Never regenerate the answer
-          // or publish a task that failed to commit. The UI shows a separate record status.
+          // or publish a task that failed to commit. Recovery is internal, not a student task.
           if (reply.learning) counters.pendingLearning = { update: reply.learning, policy, assistance: reply.assistance, replyNodeId: reply.learningFocusNodeId };
           publicText = visibleText;
           blocks[0] = { type: 'text', text: publicText };

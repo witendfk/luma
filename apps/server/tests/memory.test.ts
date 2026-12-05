@@ -175,3 +175,17 @@ test('明确继续一个知识目标时相关路线优先，不把最近但无�
   assert.deepEqual((await priorLearning('me','now',undefined,'接着上次二次函数闭区间端点到对称轴距离的方法继续')).map(r=>r.sourceRouteId),['quadratic']);
   assert.deepEqual(await priorLearning('me','now',undefined,'接着上次三角函数诱导公式的方法继续'),[]);
 });
+
+
+test('当前解释的方位词不跨句触发历史回查，真实方法来源仍保留回读', () => {
+  for (const text of [
+    '我说的“它”是自变量x。分母里的x换成负x后，分式的值变号，再和前面的减号一起处理；我说的“两边一样”是整体与相反数相等。',
+    '先看前面的式子，然后我说一下理由。',
+    '先处理前面的减号。之前第二种方法是什么？',
+  ]) {
+    const actual = initialReadback(text, 'u');
+    assert.equal(Boolean(actual), text.includes('之前第二种方法'));
+  }
+  assert.equal(initialReadback('前面第二种方法是什么', 'u')?.status, 'pending');
+  assert.equal(initialReadback('根据之前的方法继续', 'u')?.status, 'pending');
+});

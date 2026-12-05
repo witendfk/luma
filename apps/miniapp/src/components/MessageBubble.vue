@@ -15,7 +15,7 @@ const thinkingOpen = ref(true);
       <text v-if="role === 'assistant'" class="agent-name">Luma</text>
       <view v-if="role === 'assistant' && reasoningSummary" class="thinking-card">
         <view class="thinking-toggle" @tap="thinkingOpen = !thinkingOpen">
-          <view class="thinking-label"><text class="thinking-mark">◉</text><text>查看思考过程</text><text v-if="streaming" class="thinking-live">正在生成</text></view>
+          <view class="thinking-label"><text class="thinking-mark">◉</text><text>解题思路</text><text v-if="streaming" class="thinking-live">正在生成</text></view>
           <LumaIcon :name="thinkingOpen ? 'chevron-up' : 'chevron-down'" :size="14" />
         </view>
         <StudyText v-if="thinkingOpen" class="thinking-text" :text="reasoningSummary" :streaming="streaming && !text" />

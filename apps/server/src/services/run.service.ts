@@ -96,6 +96,13 @@ export const runService = {
       await tx.agentRun.updateMany({ where: { conversationId, status: { in: ['running', 'waiting_job'] } },
         data: { status: 'cancelled', error: { code: 'REPLACED', message: '新的输入停止了旧运行自动续接', retryable: false }, finishedAt: new Date() } });
 
+      // Bind the accepted input while holding the conversation lock. A stale tab
+      // cannot silently submit an answer to a newly selected question.
+      const activeRoute = subject ? await tx.learningRoute.findFirst({ where: { subjectRevisionId: subject.id, status: 'active' }, orderBy: { createdAt: 'desc' } }) : null;
+      const currentCheck = activeRoute?.currentNodeId ? await tx.learningCheck.findFirst({ where: { status: 'active', nodeId: activeRoute.currentNodeId }, orderBy: { createdAt: 'desc' } }) : null;
+      if (input.learningCheckId && input.learningCheckId !== currentCheck?.id) throw revisionConflict('当前验证题已切换，请刷新后继续');
+      const learningCheckId = source ? (source.userMessage?.content as { learningCheckId?: string })?.learningCheckId : currentCheck?.id;
+
       // 用户消息幂等落库（§9.1：重试不重复创建用户消息）
       const blocks: unknown[] = [];
       if (input.text) blocks.push({ type: 'text', text: input.text });
@@ -107,7 +114,7 @@ export const runService = {
       });
       if (!userMessage) {
         userMessage = await tx.message.create({
-          data: { conversationId, subjectId: object.id, subjectRevisionId: subject?.id, role: 'user', content: { blocks, focus } as Prisma.InputJsonValue, requestId: input.requestId },
+          data: { conversationId, subjectId: object.id, subjectRevisionId: subject?.id, role: 'user', content: { blocks, focus, ...(learningCheckId ? { learningCheckId } : {}) } as Prisma.InputJsonValue, requestId: input.requestId },
         });
         // Count help only after a real student turn is accepted, not when opening the question composer.
         if (input.attemptId && input.exerciseId && input.action !== 'show_solution') {

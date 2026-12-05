@@ -11,6 +11,22 @@ const operationText = (op: { operator: keyof typeof operationSymbols; operand: n
 // Conservative glyph widths at 30px; prefer another layout instead of shrinking essential labels.
 const labelWidth = (text: string) => [...text].reduce((width, char) => width + (/[^\x00-\xff]/.test(char) ? 30 : 18), 0);
 
+/** Fit presentation bounds to mathematical objects; never change coefficients or domain. */
+export function fitGraphicViewport(input: TeachingGraphic): TeachingGraphic {
+  if (input.kind !== 'quadratic') return input;
+  const vx = -input.b / (2 * input.a);
+  const value = (x: number) => input.a * x * x + input.b * x + input.c;
+  const xs = [0, vx, ...(input.interval ? [input.interval.min, input.interval.max] : [])];
+  const ys = [0, value(vx), ...(input.interval ? [value(input.interval.min), value(input.interval.max)] : [])];
+  const fit = (min: number, max: number, values: number[]) => {
+    const pad = Math.max((Math.max(...values) - Math.min(...values)) * .1, .1);
+    return [Math.min(min, Math.min(...values) - pad), Math.max(max, Math.max(...values) + pad)];
+  };
+  const [xMin, xMax] = fit(input.bounds.xMin, input.bounds.xMax, xs);
+  const [yMin, yMax] = fit(input.bounds.yMin, input.bounds.yMax, ys);
+  return { ...input, bounds: { xMin: xMin!, xMax: xMax!, yMin: yMin!, yMax: yMax! } };
+}
+
 /** Model supplies mathematical data, never executable markup. Rendering only uses these bounded primitives. */
 export function graphicSvg(input: TeachingGraphic): string {
   const g = TeachingGraphic.parse(input);

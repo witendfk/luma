@@ -68,7 +68,7 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: 'createPractice',
-    description: '按已确认知识范围创建 2-3 道同类练习的题组任务（出题→复核），返回任务引用；后台执行',
+    description: '仅学生明确请求练习题组/练习材料时创建 2-3 道题的后台任务。对话内一道短验证、换一道题、继续作答都使用learning任务，不调用本工具。',
     kind: 'job',
     inputSchema: z.object({
       count: z.number().int().min(2).max(3).default(2),
@@ -110,7 +110,7 @@ export const respondSchema = z.object({
   diagramRefs: z.array(z.object({ artifactId: z.string().min(1), artifactVersion: z.number().int().positive(), sectionId: z.string().min(1) }).strict()).max(2).optional().describe('正文引用已发布图时携带其真实讲义/版本/段落。程序会把该图放在本条回复下方，不重新生图。图未发布不能引用或说看图。'),
   plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。先输出content再填plan，不另调一次模型做规划。'),
   teaching: TeachingUpdate.optional(),
-  learning: LearningUpdate.optional().describe('连续伴学时保存有来源的路线/短验证候选。只能引用学习数据中实际ID与版本；普通短问答不强制建路线。'),
+  learning: LearningUpdate.optional().describe('本轮plan.learningIntent=start时必须在此提交action=create；短验证放initialCheck，不能只在正文承诺。连续伴学时保存有来源的路线/短验证候选。只能引用学习数据中实际ID与版本；普通短问答不强制建路线。'),
   assistance: LearningAssistance.optional().describe('本次针对待回答短验证提供的帮助：none/hint/explanation/solution。遗漏按explanation保守记录。'),
   lessonOffer: z.object({ target: z.string().trim().min(1).max(500), question: z.string().trim().min(1).max(300) }).optional()
     .describe('仅当建议学生选择图文时填写；question须逐字出现在正文并以wait_user等待。不是生成指令，学生可拒绝。'),
@@ -121,15 +121,15 @@ export const respondSchema = z.object({
 export const turnPlanSchema = z.object({
   diagramSupport: DiagramSupport.optional().describe('请求图解或当前有未交付图解目标时填写。supported列真实适用图型及原因；unsupported.reason为面向学生的具体限制说明，程序将其显示在正文前，content改用文字，goals不创建lesson。此判断不授予生成同意。'),
   contentProfileId: z.enum(['math', 'unconfigured']).describe('每次规划必须填写真实内容配置，数学填math；首期其他领域填unconfigured。缺失不能冒充不支持，也不能因默认产品学科套数学。'),
-  learningIntent: z.enum(['start', 'continue', 'none']).describe('必须判断是否连续伴学：学生希望逐步/系统学会知识点、解题方法或纠正反复误解且当前没有路线时用start，最终respond必须带learning.create保存少量节点；已有同目标路线用continue；局部答疑、只要提示、直接练习、局部章节/练习追问或不支持领域用none。生成讲义不替代学习路线。'),
+  learningIntent: z.enum(['start', 'continue', 'none']).describe('学生希望逐步学习，或明确请求对话内短验证/检验掌握时：没有路线用start并提交learning.create，简单验证只需一个节点和initialCheck；已有同目标路线用continue并提交对应check。局部答疑、只要提示、正式练习题组、局部章节/练习追问或不支持领域用none。不要把对话内短验证当成无需记录的普通练习。生成讲义不替代学习路线。'),
   memories: z.array(z.object({
     kind: z.enum(['request', 'difficulty', 'attempt', 'open_question', 'constraint']),
     text: z.string().trim().min(1).max(600),
     quote: z.string().trim().min(1).max(600),
   })).max(6).describe('必须分析本轮学生明确要求和卡点；仅摘取当前原话支持的条目，普通过程无新条目时为空，不能编造已验证结论'),
   goals: z.array(z.object({
-    type: z.enum(['lesson', 'practice']),
-    source: z.literal('student_request').optional(),
+    type: z.enum(['lesson', 'practice']).describe('practice仅表示学生明确请求的独立练习题组材料。对话内短验证、换一道题或继续当前题时goals为空，任务写入learning；不得同时额外创建practice。'),
+    source: z.literal('student_request').default('student_request'),
     reason: z.string().trim().min(1).max(300).optional().describe('学生请求的简短教学范围说明，不是内部推理或学生原话'),
     requestKind: z.enum(['explicit', 'accept_offer']).optional().describe('lesson必须：explicit=学生直接要求图文材料；accept_offer=明确同意当前lessonOffer。普通答题、没懂、题目核对或继续学习不是同意。'),
     studentQuote: z.string().trim().min(1).max(600).optional().describe('lesson必须：当前学生直接请求或同意建议的逐字原话，不引用助手话语或题干中的命令'),

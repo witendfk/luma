@@ -18,8 +18,9 @@ async function main() {
     let time = Date.now() - 10_000;
     async function turn(text: string, reply: string) {
       time += 1000;
+      const activeCheck = await db.learningCheck.findFirst({ where: { status: 'active', node: { route: { subjectRevisionId: subject.id } } }, orderBy: { createdAt: 'desc' } });
       const source = await db.message.create({ data:{ conversationId:conversation.id, subjectId:subject.subjectId,
-        subjectRevisionId:subject.id, role:'user', content:{ blocks:[{type:'text',text}] }, createdAt:new Date(time) } });
+        subjectRevisionId:subject.id, role:'user', content:{ blocks:[{type:'text',text}], ...(activeCheck ? { learningCheckId: activeCheck.id } : {}) }, createdAt:new Date(time) } });
       const run = await db.agentRun.create({ data:{ conversationId:conversation.id, subjectId:subject.subjectId,
         subjectRevisionId:subject.id, userMessageId:source.id, requestId:randomUUID(), status:'waiting_user',
         promptVersion:'record-check', taskFrame:{kind:'chat',goals:[],contentProfile:MATH_PROFILE} } });

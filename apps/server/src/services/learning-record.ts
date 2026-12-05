@@ -24,6 +24,12 @@ export async function retryLearningRecord(userId: string, runId: string) {
     const content = message.content as Record<string, unknown>;
     const counters = countersFrom(run.counters), pending = counters.pendingLearning;
     if (!pending) return { saved: true };
+    if (run.userMessageId) {
+      const source = await tx.message.findUniqueOrThrow({ where: { id: run.userMessageId } });
+      const newer = await tx.message.findFirst({ where: { conversationId: run.conversationId, subjectId: run.subjectId, role: 'user',
+        OR: [{ createdAt: { gt: source.createdAt } }, { createdAt: source.createdAt, id: { gt: source.id } }] } });
+      if (newer) throw revisionConflict('已有后续作答，旧记录不再修改当前进度');
+    }
     const latest = await tx.subjectRevision.findFirst({ where: { subjectId: run.subjectId }, orderBy: { version: 'desc' } });
     if (latest?.id !== run.subjectRevisionId) throw revisionConflict('学习内容已更新，旧回复不再改变当前进度；原回复仍可查看');
     const frame = taskFrameFrom(run.taskFrame), policy = pending.policy;

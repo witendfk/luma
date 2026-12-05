@@ -592,7 +592,7 @@ model LearningCheck {
   rubricVersion   String
   criteria        Json
   supportLevel    String                    @default("independent")
-  /// active | superseded; old evidence is retained when a node is revisited.
+  /// active | paused | superseded; old evidence is retained when a node is revisited.
   status          String                    @default("active")
   createdAt       DateTime                  @default(now())
   node            LearningRouteNode         @relation(fields: [nodeId], references: [id], onDelete: Cascade)

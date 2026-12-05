@@ -166,8 +166,8 @@ test('短验证只有一个来源，模型阶段不提前发布，保存成功�
   if(first.kind==='respond'){assert.equal(first.learning?.action,'create');assert.equal(first.text,'先完成当前原题的判断。');assert.equal(firstVisible,first.text);if(first.learning?.action==='create')assert.equal(first.learning.initialCheck,undefined);}
   const invalid = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: '衔接正文' }], plan: { learningIntent: 'none', goals: [] } } }], 1),
     system: 'test', messages: [{ role: 'user', content: '继续' }], tools: nativeToolSet(), purpose: 'test' });
-  assert.equal(invalid.kind, 'issue');
-  if (invalid.kind === 'issue') { assert.match(invalid.message, /plan.memories/); assert.equal(invalid.rejectedCalls?.length, 1); }
+  assert.equal(invalid.kind, 'respond');
+  if (invalid.kind === 'respond') { assert.equal(invalid.metadataIncomplete, true); assert.equal(invalid.learning, undefined); }
 });
 
 test('统一模型层传入稳定缓存键且读取真实SDK的缓存用量', async () => {
@@ -328,14 +328,117 @@ test('首次普通教学用一次respond同时流式正文和规划，不增加�
   assert.ok(!visible.includes('contentProfileId')); assert.ok(visible.includes('区间'));
 });
 
-test('需要规划时缺少plan或内容分类返回协议问题，不能静默把数学归为未配置', async () => {
+test('缺少规划时保留正文并明确记录缺失，不猜测内容分类或执行工具', async () => {
   for (const plan of [undefined, { learningIntent: 'none', goals: [], memories: [] }]) {
     const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: '先比较到对称轴的距离。' }], ...(plan ? { plan } : {}) } }], 1),
       requirePlan: true, system: '数学引导', messages: [{ role: 'user', content: '比较端点' }], tools: nativeToolSet(true), purpose: 'test' });
-    assert.equal(step.kind, 'issue');
+    assert.equal(step.kind, 'respond');
+    if (step.kind === 'respond') { assert.equal(step.metadataIncomplete, true); assert.equal(step.plan, undefined); }
   }
   const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: { disposition: 'wait_user', content: [{ type: 'paragraph', text: '先比较到对称轴的距离。' }],
     plan: { contentProfileId: 'math', learningIntent: 'start', goals: [], memories: [] } } }], 1), requirePlan: true,
     system: '数学引导', messages: [{ role: 'user', content: '一步步带我学习比较端点' }], tools: nativeToolSet(true), purpose: 'test' });
   assert.equal(step.kind, 'respond'); if (step.kind === 'respond') assert.equal(step.plan?.contentProfileId, 'math');
+});
+
+
+test('记录嵌套错误可无损恢复，学生授权仍须核对原话', async () => {
+  const { normalizeRespondCandidate } = await import('../src/lib/model');
+  const { respondSchema } = await import('../src/agent/tools');
+  const learning = { action: 'create', goal: '理解图像距离关系', goalQuote: '带我理解', nodes: [{ key: 'distance', objective: '比较到对称轴的距离', criteria: [{ id: 'reason', description: '根据距离解释函数值关系' }] }] };
+  const raw = { disposition: 'wait_user', content: [{ type: 'paragraph', text: '先比较距离。' }], plan: {
+    contentProfileId: 'math', learningIntent: 'start', memories: [], learning,
+    goals: [{ type: 'lesson', requestKind: 'explicit', studentQuote: '请用图文讲解带我理解' }] } };
+  const parsed = respondSchema.parse(normalizeRespondCandidate(raw));
+  assert.equal(parsed.learning?.action, 'create');
+  assert.equal(parsed.plan?.goals[0]?.source, 'student_request');
+  assert.equal('learning' in (raw.plan), true);
+  assert.equal(respondSchema.safeParse(normalizeRespondCandidate({ ...raw, plan: { ...raw.plan, goals: [{ type: 'lesson' }] } })).success, false);
+});
+
+test('完整正文的坏记录不触发整段重生成，也不执行未验证元数据', async () => {
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: {
+    understanding: { status: 'clear' }, disposition: 'wait_user', content: [{ type: 'paragraph', text: '先比较两点到对称轴的距离。' }],
+    plan: { contentProfileId: 'math', learningIntent: 'start', memories: [], goals: [{ type: 'lesson' }] },
+  } }], 1), system: 'test', messages: [{ role: 'user', content: '请用图解释' }], tools: nativeToolSet(true), requirePlan: true, purpose: 'test' });
+  assert.equal(step.kind, 'respond');
+  if (step.kind !== 'respond') return;
+  assert.equal(step.metadataIncomplete, true);
+  assert.equal(step.plan, undefined);
+  assert.equal(step.learning, undefined);
+  assert.equal(step.text, '先比较两点到对称轴的距离。');
+});
+
+test('可选元数据格式错误不能丢掉合法学习评价，保留正文且不执行坏规划', async () => {
+  const learning = { action: 'update', routeId: 'route', expectedVersion: 2,
+    check: { action: 'evaluate', checkId: 'check', evaluation: 'pass', criteriaResults: [
+      { criterionId: 'domain', met: true, evidenceType: 'reasoning', quote: '定义域是全体实数', sourceMessageId: 'first', feedback: '定义域对称' },
+      { criterionId: 'reason', met: true, evidenceType: 'reasoning', quote: '是原式的相反数', feedback: '正确说明变号' },
+    ] } };
+  const model = modelFor([{ toolName: 'respond', input: { understanding: { status: 'clear' }, disposition: 'wait_user',
+    content: [{ type: 'paragraph', text: '代入后的关系对了。' }], learning, assistance: 'none',
+    plan: { contentProfileId: 'math', learningIntent: 'continue', goals: [{ type: 'lesson' }], memories: [] } } }], 1);
+  const step = await nextAgentStep({ model, system: 'test', messages: [{ role: 'user', content: '是原式的相反数' }],
+    tools: nativeToolSet(true), requirePlan: true, purpose: 'test' });
+  assert.equal(step.kind, 'respond');
+  if (step.kind !== 'respond') return;
+  assert.equal(step.metadataIncomplete, true);
+  assert.equal(step.plan, undefined);
+  assert.deepEqual(step.learning, learning);
+  assert.equal(step.assistance, 'none');
+  assert.equal(step.text, '代入后的关系对了。');
+  assert.equal(model.doStreamCalls.length, 1);
+});
+
+
+test('SDK先剥离未知字段时仍从完整参数恢复嵌套路线和短验证', async () => {
+  const learning = { action: 'create', goal: '理解图像距离关系', goalQuote: '请带我理解', nodes: [{ key: 'distance', objective: '比较到对称轴的距离', criteria: [{ id: 'reason', description: '根据距离解释函数值关系' }] }],
+    initialCheck: { nodeKey: 'distance', taskKind: 'explanation', prompt: '请独立解释这个新例子的距离关系。', criteria: [{ id: 'reason', description: '说明新例子的距离如何决定函数值' }] } };
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: {
+    disposition: 'wait_user', content: [{ type: 'paragraph', text: '请用刚学的方法试试。' }], plan: {
+      contentProfileId: 'math', learningIntent: 'start', memories: [], goals: [], learning,
+    },
+  } }], 1), system: 'test', messages: [{ role: 'user', content: '请带我理解，再安排一个简短验证' }], tools: nativeToolSet(true), requirePlan: true, purpose: 'test' });
+  assert.equal(step.kind, 'respond');
+  if (step.kind !== 'respond') return;
+  assert.equal(step.metadataIncomplete, undefined);
+  assert.equal(step.learning?.action, 'create');
+  if (step.learning?.action === 'create') assert.equal(step.learning.initialCheck?.prompt, learning.initialCheck.prompt);
+  assert.equal(step.text.includes(learning.initialCheck.prompt), false);
+});
+
+
+test('无效记忆条目不丢弃同轮合法验证题，仍使用原话与版本约束', async () => {
+  const learning = { action: 'create', goal: '理解奇偶性判断的方法', goalQuote: '请给我一道短验证',
+    nodes: [{ key: 'parity', objective: '用定义判断函数奇偶性', criteria: [{ id: 'reason', description: '说明定义域和相反数代入关系', requiresIndependent: true }] }],
+    initialCheck: { nodeKey: 'parity', prompt: '判断h(x)=x^3+x的奇偶性并说明理由。', taskKind: 'explanation',
+      criteria: [{ id: 'reason', description: '说明定义域对称及代入后整体变号', requiresIndependent: true }] } };
+  const text = '试试这个新函数，用自己的话说明理由即可。';
+  const step = await nextAgentStep({ model: modelFor([{ toolName: 'respond', input: {
+    disposition: 'wait_user', content: [{ type: 'paragraph', text }], learning,
+    teaching: { operations: [
+      { action: 'resolve', kind: 'difficulty', source: 'student', quote: '我懂了' },
+      { action: 'add', kind: 'method', source: 'student', quote: '先看定义域', text: '先检查定义域' },
+    ] },
+  } }], 1), system: 'test', messages: [{ role: 'user', content: '我懂了，先看定义域，请给我一道短验证' }], tools: nativeToolSet(), purpose: 'test' });
+  assert.equal(step.kind, 'respond');
+  if (step.kind !== 'respond') return;
+  assert.equal(step.metadataIncomplete, undefined);
+  assert.equal(step.learningIncomplete, false);
+  assert.equal(step.learning?.action, 'create');
+  if (step.learning?.action === 'create') assert.equal(step.learning.initialCheck?.prompt, learning.initialCheck.prompt);
+  assert.equal(step.teaching?.operations?.length, 1);
+  assert.equal(step.teaching?.operations?.[0]?.action, 'add');
+  assert.match(step.recordWarnings?.[0] ?? '', /条目ID和版本/);
+});
+
+test('学习记录无效不阻止合法记忆提交，也不虚构验证通过', async () => {
+  const { parseReplyRecords } = await import('../src/lib/model');
+  const raw = { teaching: { operations: [{ action: 'add', kind: 'method', source: 'student', quote: '先看定义域', text: '先看定义域' }] },
+    learning: { action: 'update', routeId: 'r', expectedVersion: 1, check: { action: 'evaluate' } } };
+  const result = parseReplyRecords(raw);
+  assert.equal(result.learningIncomplete, true);
+  assert.equal((result.candidate as any).learning, undefined);
+  assert.equal((result.candidate as any).teaching.operations.length, 1);
+  assert.ok(raw.learning);
 });

@@ -5,6 +5,8 @@
   "description": "Luma 学生版：uni-app 微信小程序 + Next.js 服务端 + 教学 Agent",
   "scripts": {
     "test": "pnpm --filter @luma/server test",
+    "test:flows": "pnpm --filter @luma/server test:flows",
+    "test:teaching": "pnpm test && pnpm test:flows && pnpm typecheck",
     "typecheck": "pnpm --filter @luma/shared typecheck && pnpm --filter @luma/server typecheck && pnpm --filter @luma/miniapp type-check",
     "dev:server": "pnpm --filter @luma/server dev",
     "dev:miniapp": "pnpm --filter @luma/miniapp dev:mp-weixin",

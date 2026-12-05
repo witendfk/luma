@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { LearningRouteView } from '@luma/shared';
+import StudyText from './StudyText.vue';
 import LumaIcon from './LumaIcon.vue';
 const props = defineProps<{ route: LearningRouteView; disabled?: boolean }>();
-const emit = defineEmits<{ (e: 'action', action: 'pause' | 'resume' | 'skip' | 'revisit', nodeId?: string): void; (e: 'continue', objective: string): void }>();
+const emit = defineEmits<{ (e: 'action', action: 'pause' | 'resume' | 'skip' | 'revisit' | 'resume_check', nodeId?: string, checkId?: string): void; (e: 'continue', objective: string): void }>();
 const expanded = ref(false);
 const current = computed(() => props.route.nodes.find((n) => n.id === props.route.currentNodeId));
 const checked = computed(() => props.route.nodes.filter((n) => n.status === 'checked').length);
@@ -23,6 +24,14 @@ watch(() => props.route.id, () => { expanded.value = false; });
           <button v-if="route.status === 'active' && ['checked', 'skipped'].includes(node.status)" class="node-revisit" :class="{ 'revisit-disabled': disabled }" :disabled="disabled" :aria-label="`${node.status === 'checked' ? '再巩固' : '回来学'}：${node.objective}`" @tap="emit('action', 'revisit', node.id)">{{ node.status === 'checked' ? '再巩固' : '回来学' }}</button>
         </view>
       </view>
+      <view v-for="node in route.nodes" :key="`paused-${node.id}`">
+        <view v-for="check in node.pausedChecks || []" :key="check.id" class="paused-check">
+          <text class="route-note">暂放</text><StudyText :text="check.prompt" class="route-note" />
+          <button class="node-revisit" :disabled="disabled || route.status !== 'active'" @tap="emit('action', 'resume_check', node.id, check.id)">继续这道题</button>
+        </view>
+      </view>
+      <text v-if="current?.check" class="route-note">当前题目</text>
+      <StudyText v-if="current?.check" :text="current.check.prompt" class="route-note" />
       <text v-if="current?.check && !current.check.evaluation && route.status === 'active'" class="route-note">短验证留在对话中，按自己的思路回答即可。</text>
       <view v-if="route.status !== 'ended'" class="route-actions" :class="{ disabled }">
         <button class="route-action" :disabled="disabled" @tap="emit('action', route.status === 'paused' ? 'resume' : 'pause')">{{ route.status === 'paused' ? '恢复学习' : '暂停' }}</button>
@@ -54,4 +63,5 @@ watch(() => props.route.id, () => { expanded.value = false; });
 .route-action { font-size:23rpx; min-height:68rpx; color:#66825b; }
 .disabled .route-action { opacity:.4; }
 .route-note { display:block; color:#9fa88f; font-size:20rpx; line-height:1.7; }
+.paused-check { margin:16rpx 0; padding:16rpx; background:#f3f5ef; border-radius:12rpx; }
 </style>

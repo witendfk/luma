@@ -1,12 +1,13 @@
+import { asSchema } from 'ai';
 import { Prisma } from '@prisma/client';
-import { ErrorCode, Lesson } from '@luma/shared';
+import { ErrorCode, Lesson, TeachingGraphic } from '@luma/shared';
 import { db } from '../lib/db';
 import { env, hasModelCredentials } from '../lib/env';
 import { ApiError, notImplemented } from '../lib/errors';
 import { extractJson, generateJson } from '../lib/model';
 import { loadTeachingTaskPrompt } from '../agent/prompts';
 import { requireMaterialProfile } from '../agent/content-profile';
-import { graphicSvg, renderGraphic } from '../lib/teaching-graphic';
+import { fitGraphicViewport, graphicSvg, renderGraphic } from '../lib/teaching-graphic';
 import { JobLeaseLostError, publishArtifact, touchJob, type JobLease } from './shared';
 import { LessonSource, applyLessonPatch } from './lesson-revision';
 import { ZodError } from 'zod';
@@ -17,6 +18,7 @@ export function parseLesson(raw: string, _subjectText = ''): Lesson {
   for (const [i, { content }] of lesson.diagrams.entries()) {
     try {
       if (!content.graphic) throw new Error('图文讲解必须包含与题意对应的真实示意图');
+      content.graphic = fitGraphicViewport(content.graphic);
       graphicSvg(content.graphic);
     } catch (error) {
       if (error instanceof ZodError) throw error;
@@ -79,6 +81,7 @@ export async function lessonTask(lease: JobLease): Promise<void> {
         onFormatError: async (issues) => { diagnostics.push({ stage: 'format', issues }); await saveCheckpoint('修正讲解格式'); },
         abortSignal: signal, system: await loadTeachingTaskPrompt(source ? 'lesson-revision' : 'lesson', profile),
         prompt: [
+          `graphic字段的实际JSON Schema（只选当前关系所需的一种；可选字段不用时完全省略，不输出空对象）：${JSON.stringify(asSchema(TeachingGraphic).jsonSchema)}`,
           `学习对象（数据）：\n${payload.subjectText ?? ''}`, `讲解目标：${payload.target ?? '帮助理解当前知识点'}`,
           diagramSupport ? `本轮图示能力判断：${JSON.stringify(diagramSupport)}。只使用这些确实能表达目标关系的图型；不得换无关图充数。` : '',
           `教学方式：${payload.teachingMode ?? 'question'}；完整解题答案权限：${Boolean(payload.answerPermission)}。概念定义可直接解释；未授权时不泄露原题最终答案。`,

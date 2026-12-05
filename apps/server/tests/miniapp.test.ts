@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { miniappSandbox, storageMock } from './helpers/miniapp';
 
+test('进度保存内部重试一次，不重复生成或阻止学生继续输入', async () => {
+  let recoveries = 0, turns = 0;
+  const sandbox = miniappSandbox({ '@/api/conversations': {
+    getConversation: async () => ({ conversation: { id: 'c', title: '原题', activeSubjectId: 's' }, subjects: [], artifacts: [], latestRun: { id: 'r', status: 'completed' } }),
+    listMessages: async () => ({ items: [{ id: 'm', role: 'assistant', runId: 'r', content: { blocks: [{ type: 'text', text: '接着想' }], learningRecord: { status: 'pending', retryable: true } } }] }),
+    retryLearningRecord: async () => { recoveries++; throw new Error('记录仍不匹配'); },
+  }, '@/utils/sse': { openTurnStream: () => { turns++; return { abort() {} }; } } }, { uni: storageMock(), Error });
+  const pinia = sandbox.require('pinia'); pinia.setActivePinia(pinia.createPinia());
+  const chat = sandbox.load('@/stores/conversation').useConversationStore(); chat.currentId = 'c';
+  await chat.refresh(); await Promise.resolve();
+  await chat.refresh(); await Promise.resolve();
+  assert.equal(recoveries, 1);
+  assert.equal(chat.error, '');
+  chat.savingLearningRunId = 'background-save';
+  await chat.send('继续');
+  assert.equal(turns, 1);
+  chat.$dispose();
+});
+
 test('启动清除旧预览记录和缓存，保留真实身份、输入与阅读位置', () => {
   const storage = storageMock();
   for (const key of ['luma_ui_preview:workspace:v1', 'luma_ui_preview:token', 'luma_ui_draft:home', 'luma_draft:study-preview:v1:s']) storage.setStorageSync(key, 'old');

@@ -18,6 +18,7 @@ export const TurnRequest = z.object({
   action: z.nativeEnum(ExplicitAction).optional(),
   /** 客户端已知的题目版本，冲突时返回 REVISION_CONFLICT */
   subjectId: z.string().min(1).optional(),
+  learningCheckId: z.string().min(1).optional(),
   expectedRevision: z.number().int().positive().optional(),
   /** 携题追问的上下文引用 */
   artifactId: z.string().optional(),
@@ -133,6 +134,7 @@ export interface MaterialTaskView {
 export const SubjectContent = z.object({ text: z.string().trim().min(1).max(8000), intent: z.enum(['question', 'knowledge', 'practice']).optional() }).passthrough();
 export const CreateSubjectRequest = z.object({ type: z.enum(['question', 'knowledge']), content: SubjectContent });
 export const ReviseSubjectRequest = z.object({
+  learningCheckId: z.string().min(1).optional(),
   expectedRevision: z.number().int().positive(),
   content: SubjectContent.optional(),
   tags: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
@@ -141,6 +143,7 @@ export const ReviseSubjectRequest = z.object({
 });
 export const FocusRequest = z.object({ subjectId: z.string().min(1), learnAll: z.boolean().optional() });
 export const ProgressRequest = z.object({
+  learningCheckId: z.string().min(1).optional(),
   expectedRevision: z.number().int().positive(),
   expectedVersion: z.number().int().min(0),
   destination: z.enum(['chat', 'reader', 'practice']),

@@ -21,7 +21,7 @@ test('有效讲义草稿在复核失败后恢复：实际渲染后发布，不�
       if (name === '../lib/db') return { db: { generationJob: { findUniqueOrThrow: async () => job, updateMany: async () => ({ count: 1 }) } } };
       if (name === '../lib/env') return { env: () => ({ JOB_TOTAL_MS: 300000 }), hasModelCredentials: () => true };
       if (name === '../lib/model') return { extractJson: JSON.parse, generateJson: async () => { assert.fail('有效草稿恢复不调用模型'); } };
-      if (name === '../lib/teaching-graphic') return { graphicSvg: actual(name).graphicSvg, renderGraphic: async (graphic: unknown) => { events.push('render'); return actual(name).renderGraphic(graphic); } };
+      if (name === '../lib/teaching-graphic') return { fitGraphicViewport: actual(name).fitGraphicViewport, graphicSvg: actual(name).graphicSvg, renderGraphic: async (graphic: unknown) => { events.push('render'); return actual(name).renderGraphic(graphic); } };
       if (name === './shared') return { touchJob: async () => {}, JobLeaseLostError: class extends Error {}, publishArtifact: async (_: unknown, type: string, data: any) => {
         events.push('publish'); assert.equal(type, 'lesson'); assert.equal(data.validation, 'local'); assert.equal(data.lesson.title, lesson.title);
       } };
@@ -29,7 +29,7 @@ test('有效讲义草稿在复核失败后恢复：实际渲染后发布，不�
     } }, { filename });
   await exports.lessonTask({ jobId: 'job', workerId: 'worker' });
   assert.deepEqual(events, ['render', 'publish']);
-  assert.throws(() => exports.parseLesson(JSON.stringify({ ...lesson, diagrams: [{ ...lesson.diagrams[0], content: { ...lesson.diagrams[0]!.content,
+  assert.doesNotThrow(() => exports.parseLesson(JSON.stringify({ ...lesson, diagrams: [{ ...lesson.diagrams[0], content: { ...lesson.diagrams[0]!.content,
     graphic: { ...lesson.diagrams[0]!.content.graphic, bounds: { xMin: -1, xMax: 5, yMin: -1, yMax: 8 } } } }] })), /diagrams|顶点/);
 });
 
