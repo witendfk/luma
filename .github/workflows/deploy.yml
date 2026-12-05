@@ -133,5 +133,6 @@ jobs:
           download_url=$(awk 'tolower($1)=="location:" {sub(/\r$/,"",$2); print $2}' "$RUNNER_TEMP/artifact.headers")
           [[ "$download_url" == https://* ]]
           echo "::add-mask::$download_url"
-          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "mkdir -p '$target' && cat > '$target/download.sh'" < deploy/experience/download.sh
+          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "mkdir -p '$target'"
+          scp "${ssh_args[@]}" -P "$DEPLOY_PORT" deploy/experience/download.sh deploy/experience/download.py "$remote:$target/"
           printf '%s\n' "$download_url" | ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "bash '$target/download.sh'"

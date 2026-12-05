@@ -4,7 +4,7 @@
 
 工作流为 `.github/workflows/deploy.yml`。`feature`/`main` 推送和 PR 执行发布脚本回归、数据库迁移、教学流程测试、类型检查及 H5/微信构建；只有 `feature` 的检查通过且仓库变量 `LUMA_DEPLOY_ENABLED=true`，才发布到 `demo` 环境。配置完成后，日常只需向 `feature` 推送代码；也可在 Actions 页面选择该分支手动运行。
 
-GitHub 托管运行器构建 linux/amd64 镜像，将 API/worker、H5 和 PostgreSQL 镜像一起压缩成 Actions 产物，保留两天；SSH只发送小型下载脚本和临时签名URL，由服务器通过HTTPS拉取，不依赖GitHub到国内服务器的单路SSH大文件上传。API镜像及CI安装Noto中文字体，避免服务器缺字；历史文字排版测试不依赖macOS专属字高。服务器不安装 Node/pnpm、不拉取源码，也不依赖临时访问 Docker Hub。首次构建和上传较慢，后续构建使用 GitHub 缓存；上传仍是完整镜像包。
+GitHub 托管运行器构建 linux/amd64 镜像，将 API/worker、H5 和 PostgreSQL 镜像一起压缩成 Actions 产物，保留两天；SSH只发送小型下载脚本和临时签名URL，由服务器通过32路分段HTTPS拉取（校验分段长度及完整发布包SHA256），不依赖GitHub到国内服务器的单路SSH大文件上传。API镜像及CI安装Noto中文字体，避免服务器缺字；历史文字排版测试不依赖macOS专属字高。服务器不安装 Node/pnpm、不拉取源码，也不依赖临时访问 Docker Hub。首次构建和上传较慢，后续构建使用 GitHub 缓存；上传仍是完整镜像包。
 
 仓库 Actions Secrets：
 
