@@ -1,10 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../lib/db';
 import { invalidFormat, notFound, revisionConflict } from '../lib/errors';
+import { randomUUID } from 'node:crypto';
 
 /**
  * 练习闭环（FR-06/07/08 / 设计文档 §3.3）：真实实现。
- * intro→doing 由 start 完成；submit 进入 review 并投影参考解析；complete 校验自评齐全进入 summary。
+ * 新轮次逐题提交回主对话，同次反馈更新作答状态；全部正确或学生主动结束进入 summary。
+ * 旧版 submit/review 自评协议仅用于历史兼容。
  * 普通开始复用最近轮次；显式重做创建空白轮次，完成轮次只读。
  */
 
@@ -18,10 +20,29 @@ async function loadAttempt(userId: string, attemptId: string, client: Prisma.Tra
     include: { artifact: { include: { exercises: { orderBy: { order: 'asc' } }, subjectRevision: true } }, answers: true },
   });
   if (!attempt) throw notFound('练习轮次');
+  // Older reviewed rows contain the reply run but predate answerText. Recover
+  // the student's actual follow-up for display without rewriting their draft.
+  const missing = attempt.answers.filter(answer => {
+    const assessment = answer.assessment as { status?: string; answerText?: string; runId?: string } | null;
+    return assessment?.status === 'reviewed' && !assessment.answerText && assessment.runId;
+  });
+  if (missing.length) {
+    const runs = await client.agentRun.findMany({ where: { id: { in: missing.map(answer => (answer.assessment as { runId: string }).runId) },
+      conversationId: attempt.artifact.conversationId }, include: { userMessage: true } });
+    for (const answer of missing) {
+      const assessment = answer.assessment as { runId: string; evidence?: string; assistance?: string };
+      const message = runs.find(run => run.id === assessment.runId)?.userMessage;
+      const blocks = (message?.content as { blocks?: Array<{ text?: string }> } | null)?.blocks ?? [];
+      const text = blocks.map(block => block.text ?? '').join('\n').trim();
+      answer.assessment = { ...assessment, answerText: assessment.evidence && text.includes(assessment.evidence) ? text : answer.textDraft ?? '',
+        assistance: answer.solutionViewedAt ? 'solution' : answer.hintsUsed > 0 ? 'guided' : assessment.assistance ?? 'none' };
+    }
+  }
   return attempt;
 }
 
 function buildView(attempt: LoadedAttempt, includeAnswers: boolean) {
+  if (attempt.flowVersion >= 2) includeAnswers = false;
   const answerMap = new Map(attempt.answers.map((a) => [a.exerciseId, a]));
   const selectedIds = attempt.exerciseIds as string[];
   const exercises = attempt.artifact.exercises
@@ -45,6 +66,7 @@ function buildView(attempt: LoadedAttempt, includeAnswers: boolean) {
             solutionViewedAt: answer.solutionViewedAt,
             selfEval: answer.selfEval,
             draftVersion: answer.draftVersion,
+            assessment: answer.assessment,
           }
           : null,
       };
@@ -56,6 +78,7 @@ function buildView(attempt: LoadedAttempt, includeAnswers: boolean) {
     subjectId: attempt.artifact.subjectRevision.subjectId,
     subjectRevisionId: attempt.artifact.subjectRevisionId,
     stage: attempt.stage,
+    flowVersion: attempt.flowVersion,
     currentExerciseId: attempt.currentExerciseId,
     submittedAt: attempt.submittedAt,
     completedAt: attempt.completedAt,
@@ -87,7 +110,9 @@ export const practiceService = {
       if (source.stage !== 'summary' || latest?.id !== sourceId) throw revisionConflict('请先完成当前轮次；如已在其他设备重做，请重新打开练习');
       if (source.artifact.publishStatus !== 'published') throw invalidFormat('这份练习尚未发布');
       const selectedIds = new Set(source.exerciseIds as string[]);
-      const needs = new Set(source.answers.filter((a) => a.selfEval === 'partial' || a.selfEval === 'stuck').map((a) => a.exerciseId));
+      const needs = new Set(source.flowVersion >= 2 ? [...selectedIds].filter(id =>
+        (source.answers.find(a => a.exerciseId === id)?.assessment as { verdict?: string } | null)?.verdict !== 'correct')
+        : source.answers.filter(a => a.selfEval === 'partial' || a.selfEval === 'stuck').map(a => a.exerciseId));
       const selected = source.artifact.exercises.filter((ex) => input.mode === 'all' || (selectedIds.has(ex.id) && needs.has(ex.id)));
       if (!selected.length) throw invalidFormat('本轮没有需要巩固的题目，可选择全部重做');
       const created = await tx.practiceAttempt.create({ data: { artifactId: source.artifactId, userId,
@@ -109,6 +134,9 @@ export const practiceService = {
       if (latest && input.exerciseIds && JSON.stringify(latest.exerciseIds) !== JSON.stringify(selected.map((e) => e.id))) throw invalidFormat('继续练习不能修改题目范围');
       const attempt = latest ?? await tx.practiceAttempt.create({ data: { artifactId: artifact.id, userId,
         exerciseIds: selected.map((ex) => ex.id), stage: 'doing', currentExerciseId: selected[0]!.id } });
+      // An unfinished legacy self-review resumes as dialogue practice. Its
+      // drafts and any existing self-ratings stay available as history data.
+      if (attempt.stage === 'review' && attempt.flowVersion < 2) await tx.practiceAttempt.update({ where: { id: attempt.id }, data: { stage: 'doing', flowVersion: 2 } });
       const loaded = await loadAttempt(userId, attempt.id, tx);
       return buildView(loaded, ['review', 'summary'].includes(loaded.stage));
     });
@@ -188,6 +216,7 @@ export const practiceService = {
         ...(input.hintsUsed !== undefined ? { hintsUsed: input.hintsUsed } : {}),
         ...(input.solutionViewedAt !== undefined ? { solutionViewedAt: new Date(input.solutionViewedAt) } : {}),
         ...(input.selfEval !== undefined ? { selfEval: input.selfEval } : {}),
+        ...([input.textDraft, input.photoIds, input.markedUnknown].some(value => value !== undefined) ? { assessment: Prisma.DbNull } : {}),
         draftVersion: input.draftVersion,
       };
 
@@ -207,11 +236,30 @@ export const practiceService = {
     });
   },
 
+  /** Freeze the submitted draft version before the existing dialogue evaluates it. */
+  async reviewQuestion(userId: string, attemptId: string, exerciseId: string) {
+    return db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "PracticeAttempt" WHERE id = ${attemptId} FOR UPDATE`;
+      const attempt = await loadAttempt(userId, attemptId, tx);
+      if (!['doing', 'review'].includes(attempt.stage) || !(attempt.exerciseIds as string[]).includes(exerciseId)) throw invalidFormat('请从当前作答题目提交');
+      const latest = await tx.practiceAttempt.findFirst({ where: { userId, artifactId: attempt.artifactId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+      if (latest?.id !== attempt.id) throw revisionConflict('请回到当前轮次提交，历史作答保持只读');
+      const answer = attempt.answers.find(row => row.exerciseId === exerciseId);
+      if (!answer || (!answer.textDraft?.trim() && !answer.photoIds.length)) throw invalidFormat('先写下你的尝试；没有思路可以直接点“聊聊这道题”');
+      const previous = answer.assessment as { status?: string; requestId?: string; draftVersion?: number } | null;
+      const requestId = previous?.status === 'pending' && previous.draftVersion === answer.draftVersion && previous.requestId ? previous.requestId : `practice_${randomUUID()}`;
+      await tx.practiceAnswer.update({ where: { id: answer.id }, data: { assessment: { status: 'pending', requestId, draftVersion: answer.draftVersion } } });
+      if (attempt.flowVersion < 2 || attempt.stage === 'review') await tx.practiceAttempt.update({ where: { id: attemptId }, data: { flowVersion: 2, stage: 'doing' } });
+      return { requestId, exerciseId, attemptId };
+    });
+  },
+
   /** 提交进入自评（FR-08：允许按未完成提交，前端负责空题提醒） */
   async submit(userId: string, attemptId: string) {
     return db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "PracticeAttempt" WHERE id = ${attemptId} FOR UPDATE`;
       const attempt = await loadAttempt(userId, attemptId, tx);
+      if (attempt.flowVersion >= 2) throw invalidFormat('请逐题提交到对话讨论，不进入自评流程');
       if (['review', 'summary'].includes(attempt.stage)) return buildView(attempt, true);
       if (attempt.stage !== 'doing') throw invalidFormat('当前轮次不在作答阶段');
       await tx.practiceAttempt.update({
@@ -228,6 +276,10 @@ export const practiceService = {
     return db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "PracticeAttempt" WHERE id = ${attemptId} FOR UPDATE`;
       const attempt = await loadAttempt(userId, attemptId, tx);
+      if (attempt.flowVersion >= 2) {
+        await tx.practiceAttempt.update({ where: { id: attemptId }, data: { stage: 'summary', completedAt: attempt.completedAt ?? new Date() } });
+        return { attemptId, summary: [], usedHelp: false };
+      }
       if (!['review', 'summary'].includes(attempt.stage)) throw invalidFormat('请先提交作答再完成自评');
 
       const selectedIds = attempt.exerciseIds as string[];

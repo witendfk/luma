@@ -35,6 +35,16 @@ export function assertContextWindow(inputTokens: number, outputTokens: number, w
   if (inputTokens > windowTokens - outputTokens) throw new ModelContextError();
 }
 
+/** Material output uses available model capacity rather than a fixed product quota. */
+export function availableMaterialOutput(inputTokens: number, windowTokens: number,
+  config: { MODEL_MAX_OUTPUT_TOKENS?: number } = env()): number {
+  const remaining = windowTokens - inputTokens;
+  if (!Number.isSafeInteger(remaining) || remaining < 1) throw new ModelContextError();
+  const output = Math.min(remaining, config.MODEL_MAX_OUTPUT_TOKENS ?? remaining);
+  validateOutputReserve(output, config);
+  return output;
+}
+
 /** Images occupy context too; never tokenize their binary serialization. */
 export function messageTokens(message: ModelMessage): number {
   if (message.role === 'user' && Array.isArray(message.content)) {

@@ -13,6 +13,9 @@ export function startAttempt(artifactId: string, exerciseIds?: string[]): Promis
 export function getAttempt(id: string): Promise<AttemptView> {
   return request<AttemptView>({ method: 'GET', path: `/api/practice-attempts/${id}` });
 }
+export function reviewQuestion(id: string, exerciseId: string): Promise<{ requestId: string }> {
+  return request({ method: 'POST', path: `/api/practice-attempts/${id}/review`, data: { exerciseId } });
+}
 
 export interface SaveAnswerInput {
   textDraft?: string;

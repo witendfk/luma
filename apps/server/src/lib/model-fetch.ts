@@ -40,7 +40,7 @@ function withProviderStreamingOptions(input: RequestInfo | URL, init?: RequestIn
   const body = init?.body;
   if (!/\/chat\/completions(?:\?|$)/.test(url) || typeof body !== 'string') return init;
   try {
-    const payload = JSON.parse(body) as { model?: unknown; tools?: unknown; tool_stream?: unknown };
+    const payload = JSON.parse(body) as { model?: unknown; tools?: Array<{ function?: { name?: string } }>; tool_stream?: unknown };
     // Zhipu streams tool-call argument deltas only when explicitly requested.
     // The AI SDK already enables ordinary SSE streaming, but its OpenAI adapter
     // does not know this provider-specific option.
@@ -48,7 +48,9 @@ function withProviderStreamingOptions(input: RequestInfo | URL, init?: RequestIn
     // Zhipu requires this provider-specific flag before function-call argument
     // deltas are emitted. Keep the model's own reasoning setting untouched so
     // enabling UI streaming cannot silently trade away answer quality.
-    return { ...init, body: JSON.stringify({ ...payload, tool_stream: true }) };
+    const noteOnly = payload.tools.length === 1 && payload.tools[0]?.function?.name === 'submitKnowledgeNote';
+    return { ...init, body: JSON.stringify({ ...payload, tool_stream: true,
+      ...(noteOnly ? { thinking: { type: 'disabled' }, tool_choice: { type: 'function', function: { name: 'submitKnowledgeNote' } } } : {}) }) };
   } catch {
     return init;
   }

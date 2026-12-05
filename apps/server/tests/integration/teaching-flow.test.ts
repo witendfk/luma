@@ -138,6 +138,29 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
     assert.ok(requested);
     });
 
+    await t.test('AC-22/27 手记后台生成时学习下一知识点，保留原节点与手记来源', async () => {
+      const before = await route(), firstNode = before.nodes[0]!;
+      const oldNode = await db.learningRouteNode.findUniqueOrThrow({ where: { id: firstNode.id } });
+      const pendingJob = await db.generationJob.findFirstOrThrow({ where: { conversationId: conversation.id, type: 'summary_card' } });
+      const sourceBefore = JSON.stringify(pendingJob.payload);
+      const nextCriteria = [{ id: 'meaning', description: '解释新知识的含义', requiresIndependent: true }];
+      const next = await turn('刚才说的新题还没有看到，题目是什么？', { plan: plan('start'), learning: {
+        action: 'create', goal: '理解新的知识', goalQuote: '新题还没有看到，题目是什么',
+        nodes: [{ key: 'next_topic', objective: '解释新的知识', prerequisites: [oldNode.key], criteria: nextCriteria }],
+        initialCheck: { nodeKey: 'next_topic', prompt: '请解释新知识与之前内容的关系。', taskKind: 'explanation', criteria: nextCriteria },
+      } }, '继续看看这个问题。', { jobs: 1 });
+      const after = await route();
+      assert.equal(after.id, before.id);
+      assert.equal(after.nodes[0]!.id, firstNode.id);
+      assert.equal(after.nodes[0]!.status, 'checked');
+      assert.equal(after.nodes.length, 2);
+      assert.equal(after.currentNodeId, after.nodes[1]!.id);
+      assert.ok(textOf(next.message.content).includes('请解释新知识'));
+      assert.equal(JSON.stringify((await db.generationJob.findUniqueOrThrow({ where: { id: pendingJob.id } })).payload), sourceBefore,
+        '继续学习不修改正在生成的知识手记来源');
+      assert.ok(!(next.run.counters as any).pendingLearning);
+    });
+
     await t.test('AC-06/25/27 错答、提示后纠正、可选字段异常、暂停恢复', async () => {
     // A second independent requirement path: receiving help is not a database
     // error; wrong -> clarification -> helped correction can keep learning.
@@ -171,6 +194,73 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
     await turn('接着学', { learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
       status: 'active', studentQuote: '接着学' } }, '从刚才的比较继续。');
     assert.equal((await route()).status, 'active');
+    });
+
+    await t.test('AC-08 自然请求用图解释当前卡点，无需操作口令或先完成后续题目', async () => {
+      conversation = await conversationService.create(user.id, { initialText: 'a+b=4，为什么相等时乘积最大', subjectType: 'question' });
+      const text = '等号是a=b=2吧。但我还是不直观，为什么两个数相等时乘积最大？能用图给我讲一下吗？第二问先不急。';
+      const requested = await turn(text, { learning: null, assistance: 'explanation', plan: { ...plan('none'),
+        diagramSupport: { status: 'supported', kinds: ['quadratic'], reason: '以乘积关于其中一个变量的二次函数呈现最大值' },
+        goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '能用图给我讲一下吗？', target: '定和时乘积为何在两数相等时最大' }] } },
+      '用图看乘积怎样变化，我们先停在这个问题。', { jobs: 1 });
+      assert.ok(requested.events.some(e => e.type === 'job.created'));
+      assert.equal(requested.run.status, 'waiting_user', '后台图文不阻塞学生继续问');
+      assert.equal(await db.learningRoute.count({ where: { subjectRevision: { conversationId: conversation.id } } }), 0,
+        '局部图解不强制创建课程或先回答另一问');
+      const job = await db.generationJob.findFirstOrThrow({ where: { conversationId: conversation.id } });
+      assert.equal(job.type, 'lesson');
+      assert.ok(JSON.stringify(job.payload).includes('定和时乘积为何在两数相等时最大'));
+      assert.deepEqual((job.payload as any).studentRequest, { messageId: requested.run.userMessageId, text },
+        '生成范围保留学生完整原话，不依赖模型摘要是否漏掉暂不讨论的要求');
+    });
+
+    await t.test('AC-10 自然题组请求先保存规划再排队，提前工具调用不产生任务且可纠正', async () => {
+      for (const earlyCall of [false, true]) {
+        conversation = await conversationService.create(user.id, { initialText: '用基本不等式求最值', subjectType: 'question' });
+        const student = '我想再做两道练习，一道基础的，一道有点变化的。';
+        const started = await runService.startRun(user.id, conversation.id, { requestId: randomUUID(), text: student });
+        let calls = 0;
+        const model = new MockLanguageModelV2({ doStream: async options => {
+          calls++;
+          assert.ok(!options.tools?.some(tool => ['createPractice', 'createLesson', 'createSummaryCard'].includes(tool.name)),
+            '规划前不向模型开放生成工具');
+          assert.equal(await db.generationJob.count({ where: { runId: started.run.id } }), 0, '规划保存前没有生成副作用');
+          const premature = earlyCall && calls === 1;
+          const toolName = premature ? 'createPractice' : 'respond';
+          const input = JSON.stringify(premature ? { count: 2, difficulty: 'variant' } : {
+            understanding: { status: 'clear' }, disposition: 'wait_user', replyIntent: 'guidance', assistance: 'none',
+            content: [{ type: 'paragraph', text: '练习正在准备，你可以做好后再一起看。' }],
+            plan: { ...plan('none'), goals: [{ type: 'practice', count: 2, difficulty: 'variant', studentQuote: student }] },
+          });
+          return { stream: convertArrayToReadableStream([
+            { type: 'stream-start' as const, warnings: [] },
+            { type: 'tool-input-start' as const, id: `call-${calls}`, toolName },
+            { type: 'tool-input-delta' as const, id: `call-${calls}`, delta: input },
+            { type: 'tool-input-end' as const, id: `call-${calls}` },
+            { type: 'tool-call' as const, toolCallId: `call-${calls}`, toolName, input },
+            { type: 'finish' as const, finishReason: 'tool-calls' as const, usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 } },
+          ]) };
+        } });
+        const events: any[] = [];
+        await drive(started.run.id, event => { events.push(event); }, undefined, { model });
+        const run = await db.agentRun.findUniqueOrThrow({ where: { id: started.run.id } });
+        assert.equal(run.status, 'waiting_user', JSON.stringify(run.error));
+        assert.equal(calls, earlyCall ? 2 : 1);
+        assert.equal((run.taskFrame as any).planned, true);
+        assert.equal((run.taskFrame as any).goals[0].type, 'practice');
+        const jobs = await db.generationJob.findMany({ where: { runId: run.id } });
+        assert.equal(jobs.length, 1, '纠正后恰好创建一个题组');
+        assert.equal(jobs[0]!.type, 'exercise_set');
+        assert.equal((jobs[0]!.payload as any).count, 2);
+        assert.equal((jobs[0]!.payload as any).difficulty, 'variant');
+        assert.equal((jobs[0]!.payload as any).studentRequest.text, student, '完整难度分配原话到达任务');
+        const executions = await db.toolExecution.findMany({ where: { runId: run.id }, orderBy: { createdAt: 'asc' } });
+        assert.deepEqual(executions.map(item => item.tool), ['planTurn', 'createPractice'], '先规划落库，再生成');
+        assert.equal(events.filter(event => event.type === 'job.created').length, 1);
+        assert.ok(!events.some(event => event.type === 'run.failed'));
+        await runService.replay(run.id, () => {});
+        assert.equal(await db.generationJob.count({ where: { runId: run.id } }), 1, '重连不重复生成');
+      }
     });
 
     await t.test('AC-08/09/17 图文建议拒绝不生成、同意后台生成、失败原卡重试与旧版本隔离', async () => {
@@ -370,6 +460,8 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
       assert.equal(job.runId, second.run.id, '手记卡归属最新邀请');
       const payload = job.payload as any;
       assert.equal(payload.evidence.nodeId, nodeId);
+      assert.deepEqual(payload.evidence.knowledgeScope, { objective: (await db.learningRouteNode.findUniqueOrThrow({ where: { id: nodeId } })).objective, criteria },
+        '手记来源明确独立的知识范围，验证题只是证据');
       assert.equal(payload.evidence.learningHistory.length, 2, '来源覆盖同知识点前后学习，不只取最后一题');
       assert.ok(JSON.stringify(payload.source).includes('我想再看看偶函数的区别'));
       assert.ok(!JSON.stringify(payload.source).includes('天气'), '同一会话无关聊天不进入知识点手记');
@@ -390,6 +482,251 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
       const retry = await db.generationJob.findUniqueOrThrow({ where: { id: recovered.id } });
       assert.equal(retry.runId, second.run.id);
       assert.deepEqual(retry.payload, job.payload, '恢复沿用本次知识点快照，不重跑学习评价');
+    });
+
+    await t.test('练习提交由主对话判断，部分正确继续引导；具体题收藏去重且不串题', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '练习基本不等式', subjectType: 'question' });
+      const detail = await conversationService.get(user.id, conversation.id);
+      const artifact = await db.artifact.create({ data: { conversationId: conversation.id, subjectRevisionId: detail.subject!.id,
+        type: 'exercise_set', version: 1, publishStatus: 'published', content: {}, exercises: { create: [
+          { order: 1, stem: 'x+y=6，x、y为正数，求xy最大值。', topic: '基本不等式', difficulty: 'basic', purpose: '不漏平方', answer: '9', analysis: '平方后求上界' },
+          { order: 2, stem: 'x+2y=2，求2/x+1/y最小值。', topic: '基本不等式', difficulty: 'variant', purpose: '常数代换', answer: '4', analysis: '乘1法' },
+        ] } }, include: { exercises: { orderBy: { order: 'asc' } } } });
+      const { practiceService } = await import('../../src/services/practice.service');
+      const { collectionService } = await import('../../src/services/collection.service');
+      const { savePracticeFeedback } = await import('../../src/services/practice-feedback');
+      const { questionCollectionOffer } = await import('../../src/services/question-offer');
+      const { requestedCollection } = await import('../../src/services/question-offer');
+      const attempt = await practiceService.start(user.id, { artifactId: artifact.id });
+      const [q1, q2] = artifact.exercises;
+      assert.equal(attempt.flowVersion, 2);
+      assert.equal((await practiceService.start(user.id, { artifactId: artifact.id })).id, attempt.id);
+      await assert.rejects(practiceService.reviewQuestion(user.id, attempt.id, q1!.id), /先写下/);
+      await practiceService.saveAnswer(user.id, attempt.id, q1!.id, { textDraft: '根号xy不超过3，所以xy不超过3', draftVersion: 1 });
+      const submit = await practiceService.reviewQuestion(user.id, attempt.id, q1!.id);
+      assert.equal((await practiceService.reviewQuestion(user.id, attempt.id, q1!.id)).requestId, submit.requestId);
+      const focus = { artifactId: artifact.id, artifactVersion: 1, attemptId: attempt.id, exerciseId: q1!.id };
+      const run = await runService.startRun(user.id, conversation.id, { requestId: submit.requestId, text: '这是我的作答，请帮我看看思路。', ...focus, practiceSubmission: true });
+      const input = JSON.stringify({ understanding: { status: 'clear' }, disposition: 'wait_user', replyIntent: 'assessment', assistance: 'hint', learning: null,
+        content: [{ type: 'paragraph', text: '根号的上界正确，平方后xy的上界是多少？' }], plan: plan('none'),
+        practiceFeedback: { verdict: 'partial', feedback: '根号上界正确，还需平方。', evidence: '根号xy不超过3' } });
+      const model = new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream([
+        { type: 'stream-start' as const, warnings: [] }, { type: 'tool-input-start' as const, id: 'answer', toolName: 'respond' },
+        { type: 'tool-input-delta' as const, id: 'answer', delta: input }, { type: 'tool-input-end' as const, id: 'answer' },
+        { type: 'tool-call' as const, toolCallId: 'answer', toolName: 'respond', input },
+        { type: 'finish' as const, finishReason: 'tool-calls' as const, usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 } },
+      ]) }) });
+      await drive(run.run.id, () => {}, undefined, { model });
+      assert.equal(model.doStreamCalls.length, 1, '不增加判题模型或复核请求');
+      let view = await practiceService.get(user.id, attempt.id);
+      assert.equal((view.exercises[0]!.myAnswer?.assessment as any).verdict, 'partial');
+      assert.equal(view.stage, 'doing'); assert.equal(view.answersHidden, true);
+      assert.equal(view.exercises[0]!.answer, undefined, '提交不自动揭示解析');
+      const correction = await db.message.create({ data: { conversationId: conversation.id, subjectId: detail.conversation.activeSubjectId!,
+        subjectRevisionId: detail.subject!.id, role: 'user', status: 'complete', content: { blocks: [{ type: 'text', text: '两边平方是xy<=9，x=y=3时取等' }] } } });
+      const guided = await db.$transaction(tx => savePracticeFeedback(tx, { userId: user.id, runId: run.run.id, userMessageId: correction.id,
+        policy: { subjectId: detail.conversation.activeSubjectId, focus } as any, draftVersion: 1, assistance: 'none',
+        feedback: { verdict: 'correct', feedback: '平方及取等条件正确', evidence: 'xy<=9' } }));
+      assert.equal(guided?.assistance, 'guided', '最后一轮不再提示，仍保留之前的引导帮助');
+      assert.equal(guided?.answerText, '两边平方是xy<=9，x=y=3时取等', '保留对话中补全的答案，不覆盖原始错误草稿');
+      assert.equal((await practiceService.get(user.id, attempt.id)).exercises[0]!.myAnswer?.textDraft, '根号xy不超过3，所以xy不超过3');
+      await db.practiceAnswer.update({ where: { attemptId_exerciseId: { attemptId: attempt.id, exerciseId: q1!.id } },
+        data: { hintsUsed: 1, assessment: { status: 'reviewed', draftVersion: 1, runId: run.run.id, verdict: 'partial', feedback: '还需平方', evidence: '根号xy不超过3' } } });
+      assert.equal(((await practiceService.get(user.id, attempt.id)).exercises[0]!.myAnswer?.assessment as any).assistance, 'guided', '旧反馈读时恢复累计帮助');
+      await practiceService.saveAnswer(user.id, attempt.id, q1!.id, { textDraft: 'xy<=9，x=y=3时取等', draftVersion: 2 });
+      view = await practiceService.get(user.id, attempt.id);
+      assert.equal(view.exercises[0]!.myAnswer?.assessment, null, '修改草稿使旧反馈失效');
+      const policy: any = { subjectId: detail.conversation.activeSubjectId, subjectRevisionId: detail.subject!.id, focus };
+      await db.$transaction(async tx => {
+        assert.equal(await savePracticeFeedback(tx, { userId: user.id, runId: run.run.id, userMessageId: null, policy, draftVersion: 1,
+          feedback: { verdict: 'correct', feedback: '正确', evidence: 'xy<=9' } }), null, '旧轮反馈不能覆盖新草稿');
+        assert.equal(await savePracticeFeedback(tx, { userId: user.id, runId: run.run.id, userMessageId: null, policy, draftVersion: 2,
+          feedback: { verdict: 'correct', feedback: '正确', evidence: '其他题的答案' } }), null, '无来源评价不保存');
+        await savePracticeFeedback(tx, { userId: user.id, runId: run.run.id, userMessageId: null, policy, draftVersion: 2,
+          feedback: { verdict: 'correct', feedback: '上界和取等条件正确', evidence: 'xy<=9' } });
+      });
+      assert.equal((await practiceService.get(user.id, attempt.id)).stage, 'doing', '第一题正确不能宣布整组完成');
+      await practiceService.saveAnswer(user.id, attempt.id, q2!.id, { textDraft: '乘条件的一半，最小值4，x=1、y=1/2时取得', draftVersion: 1 });
+      await db.$transaction(tx => savePracticeFeedback(tx, { userId: user.id, runId: run.run.id, userMessageId: null,
+        policy: { ...policy, focus: { ...focus, exerciseId: q2!.id } }, draftVersion: 1,
+        feedback: { verdict: 'correct', feedback: '方法和取等条件成立', evidence: '最小值4' } }));
+      view = await practiceService.get(user.id, attempt.id);
+      assert.equal(view.stage, 'summary'); assert.equal(view.answersHidden, true);
+      assert.ok(view.exercises.every(ex => ex.myAnswer?.selfEval === null), '无学生自评也能完成');
+      const key1 = `exercise:${q1!.id}`, key2 = `exercise:${q2!.id}`;
+      const explicitRequest = await db.message.create({ data: { conversationId: conversation.id, subjectId: detail.conversation.activeSubjectId!,
+        role: 'user', content: { blocks: [{ type: 'text', text: '帮我收藏第2题' }] } } });
+      const confirmation = await db.$transaction(tx => requestedCollection(tx, { userId: user.id, conversationId: conversation.id,
+        userMessageId: explicitRequest.id, request: { key: key2, studentQuote: '收藏第2题' } }));
+      assert.equal(confirmation?.question, q2!.stem, '确认卡展示真实目标题，而不是父题');
+      assert.equal(confirmation?.label, '确认收藏');
+      assert.equal(await db.collectionEntry.count({ where: { userId: user.id } }), 0, '说要收藏只展示确认入口，不自动保存');
+      assert.equal(await db.$transaction(tx => requestedCollection(tx, { userId: user.id, conversationId: conversation.id,
+        userMessageId: explicitRequest.id, request: { key: key1, studentQuote: '并不存在的请求' } })), null);
+      assert.equal(await db.$transaction(tx => requestedCollection(tx, { userId: 'foreign', conversationId: conversation.id,
+        userMessageId: explicitRequest.id, request: { key: key2, studentQuote: '收藏第2题' } })), null, '不能展示外人题目');
+      const offer = await db.$transaction(tx => questionCollectionOffer(tx, { userId: user.id, conversationId: conversation.id, policy, reason: '留住根号与平方的区别' }));
+      assert.equal(offer!.key, key1);
+      assert.equal(await db.collectionEntry.count({ where: { userId: user.id } }), 0, '邀请不自动收藏');
+      await db.message.create({ data: { conversationId: conversation.id, subjectId: detail.conversation.activeSubjectId!,
+        role: 'assistant', content: { collectionOffer: offer } } });
+      assert.equal(await db.$transaction(tx => questionCollectionOffer(tx, { userId: user.id, conversationId: conversation.id,
+        policy, reason: '重复邀请' })), null, '不点击收藏也不能重复邀请');
+      await collectionService.upsert(user.id, key1, { note: '记得平方' });
+      await collectionService.upsert(user.id, key1, {});
+      await collectionService.upsert(user.id, key2, {});
+      const list = await collectionService.list(user.id, { limit: 50 });
+      assert.equal(list.items.filter(item => item.subjectId === detail.conversation.activeSubjectId).length, 2);
+      assert.equal((await collectionService.get(user.id, key1))!.text, q1!.stem);
+      assert.equal((await collectionService.get(user.id, key2))!.text, q2!.stem);
+      await assert.rejects(collectionService.get('another-user', key1), /不存在/);
+      await collectionService.remove(user.id, key1);
+      await collectionService.upsert(user.id, key1, {});
+      assert.equal((await collectionService.get(user.id, key1))!.note, '记得平方');
+      assert.equal(await db.$transaction(tx => questionCollectionOffer(tx, { userId: user.id, conversationId: conversation.id, policy, reason: '再收藏' })), null);
+      const redo = await practiceService.redo(user.id, attempt.id, { mode: 'all', requestId: randomUUID() });
+      assert.equal(redo.exercises.length, 2); assert.ok(redo.exercises.every(ex => ex.myAnswer === null));
+      assert.equal((await practiceService.get(user.id, attempt.id)).exercises[0]!.myAnswer?.textDraft, 'xy<=9，x=y=3时取等');
+      await practiceService.complete(user.id, redo.id);
+      const unfinished = await practiceService.redo(user.id, redo.id, { mode: 'needs_practice', requestId: randomUUID() });
+      assert.equal(unfinished.exercises.length, 2, '未作答题也必须纳入待巩固重做');
+      await db.practiceAttempt.update({ where: { id: unfinished.id }, data: { stage: 'review', flowVersion: 1 } });
+      const upgraded = await practiceService.start(user.id, { artifactId: artifact.id });
+      assert.equal(upgraded.id, unfinished.id, '旧待自评轮次原地恢复，不丢旧记录或另开一轮');
+      assert.equal(upgraded.flowVersion, 2); assert.equal(upgraded.stage, 'doing');
+    });
+
+    await t.test('返回学习只收尾一次，按真实帮助邀请收藏，既不判独立掌握也不自动出题', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '练习不等式', subjectType: 'question' });
+      const detail = await conversationService.get(user.id, conversation.id);
+      const { practiceService } = await import('../../src/services/practice.service');
+      const { practiceWrapUpSnapshot, wrapUpRequestId, practiceWrapUpEntry, wrapUpCollectionOffers } = await import('../../src/services/practice-wrap-up');
+      const { savePracticeFeedback } = await import('../../src/services/practice-feedback');
+      const artifact = await db.artifact.create({ data: { conversationId: conversation.id, subjectRevisionId: detail.subject!.id,
+        type: 'exercise_set', version: 1, publishStatus: 'published', content: {}, exercises: { create: [
+          { order: 1, stem: '正数x+y=6，求xy最大值。', topic: '基本不等式', difficulty: 'basic', purpose: '乘积上界', answer: '9', analysis: '基本不等式' },
+          { order: 2, stem: '正数x+2y=2，求2/x+1/y最小值。', topic: '常数代换', difficulty: 'variant', purpose: '乘1', answer: '4', analysis: '乘条件的一半' },
+        ] } }, include: { exercises: { orderBy: { order: 'asc' } } } });
+      const attempt = await practiceService.start(user.id, { artifactId: artifact.id });
+      const base = { subjectId: detail.conversation.activeSubjectId!, artifactId: artifact.id, attemptId: attempt.id, practiceWrapUp: true };
+      await assert.rejects(runService.startRun(user.id, conversation.id, { ...base, requestId: randomUUID() }), /先完成或结束/);
+      for (const [i, ex] of artifact.exercises.entries()) {
+        await practiceService.saveAnswer(user.id, attempt.id, ex.id, { textDraft: i ? '乘条件的一半，最小值4' : 'xy<=9，x=y=3取等', draftVersion: 1 });
+        await db.$transaction(tx => savePracticeFeedback(tx, { userId: user.id, runId: 'fixture', userMessageId: null,
+          policy: { focus: { attemptId: attempt.id, exerciseId: ex.id } } as any, draftVersion: 1,
+          assistance: i ? 'hint' : 'none', feedback: { verdict: 'correct', feedback: '思路正确', evidence: i ? '最小值4' : 'xy<=9' } }));
+      }
+      const snapshot = await db.$transaction(tx => practiceWrapUpSnapshot(tx, user.id, conversation.id, detail.subject!.id, attempt.id));
+      assert.equal(snapshot.allCorrect, true);
+      assert.equal(snapshot.questions[0]!.canOfferCollection, false, '独立完成不当作卡点邀请');
+      assert.equal(snapshot.questions[1]!.canOfferCollection, true, '提示后理解的题可邀请收藏');
+      assert.equal(snapshot.questions[1]!.assistance, 'guided');
+      await assert.rejects(db.$transaction(tx => practiceWrapUpSnapshot(tx, 'other-user', conversation.id, detail.subject!.id, attempt.id)), /不存在/);
+      const started = await runService.startRun(user.id, conversation.id, { ...base, requestId: randomUUID() });
+      assert.equal(started.run.requestId, wrapUpRequestId(attempt.id));
+      assert.equal((started.run.taskFrame as any).practiceWrapUp.allCorrect, true);
+      assert.equal((await runService.startRun(user.id, conversation.id, { ...base, requestId: randomUUID() })).run.id, started.run.id);
+      const body = '这两道都完成了。你已经理清乘1时先把条件化成1，第二题值得留着回看。';
+      const response = JSON.stringify({ understanding: { status: 'clear' }, disposition: 'finish', replyIntent: 'guidance', assistance: 'none',
+        content: [{ type: 'paragraph', text: body }], collectionOffers: [
+          { exerciseId: artifact.exercises[0]!.id, reason: '无效的独立题邀请' },
+          { exerciseId: artifact.exercises[1]!.id, reason: '留住把条件化成1的关键步骤' }, { exerciseId: 'foreign', reason: '别人的题' }],
+        plan: { ...plan('start'), goals: [{ type: 'practice', source: 'student_request' }] }, learning: null });
+      const model = new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream([
+        { type: 'stream-start' as const, warnings: [] }, { type: 'tool-input-start' as const, id: 'wrap', toolName: 'respond' },
+        { type: 'tool-input-delta' as const, id: 'wrap', delta: response }, { type: 'tool-input-end' as const, id: 'wrap' },
+        { type: 'tool-call' as const, toolCallId: 'wrap', toolName: 'respond', input: response },
+        { type: 'finish' as const, finishReason: 'tool-calls' as const, usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 } },
+      ]) }) });
+      await drive(started.run.id, () => {}, undefined, { model });
+      const run = await db.agentRun.findUniqueOrThrow({ where: { id: started.run.id } });
+      assert.equal(run.status, 'completed', JSON.stringify(run.error));
+      assert.equal(model.doStreamCalls.length, 1);
+      const sentWrapUp = JSON.stringify(model.doStreamCalls[0]!.prompt);
+      assert.match(sentWrapUp, /finalAnswer/);
+      const wrapFacts = JSON.stringify(model.doStreamCalls[0]!.prompt.filter(message => message.role !== 'system'));
+      assert.doesNotMatch(wrapFacts, /initialAttempt|\\"draft\\"/);
+      const message = await db.message.findFirstOrThrow({ where: { runId: run.id, role: 'assistant', status: 'complete' } });
+      assert.ok(textOf(message.content).includes(body));
+      assert.deepEqual((message.content as any).collectionOffers.map((o: any) => o.key), [`exercise:${artifact.exercises[1]!.id}`]);
+      assert.equal(await db.collectionEntry.count({ where: { userId: user.id, subjectId: base.subjectId } }), 0, '邀请不是自动收藏');
+      assert.equal(await db.generationJob.count({ where: { conversationId: conversation.id } }), 0, '收尾不会重新出题或生成手记');
+      assert.equal(await db.learningRoute.count({ where: { subjectRevisionId: detail.subject!.id } }), 0, '不重开学习路线');
+      assert.equal((await practiceWrapUpEntry(user.id, attempt.id)).messageId, message.id);
+      assert.equal((await runService.startRun(user.id, conversation.id, { ...base, requestId: randomUUID() })).run.id, run.id, '重进不重复调用');
+      assert.deepEqual(await db.$transaction(tx => wrapUpCollectionOffers(tx, user.id, conversation.id, snapshot)), [], '已经邀请不再催促');
+      const allIndependent = { ...snapshot, questions: snapshot.questions.map(q => ({ ...q, assistance: 'none', canOfferCollection: false })) };
+      assert.deepEqual(await db.$transaction(tx => wrapUpCollectionOffers(tx, user.id, conversation.id, allIndependent)), [], '独立完成不强推收藏');
+      const partial = await practiceService.redo(user.id, attempt.id, { mode: 'all', requestId: randomUUID() });
+      await practiceService.complete(user.id, partial.id);
+      assert.equal((await db.$transaction(tx => practiceWrapUpSnapshot(tx, user.id, conversation.id, detail.subject!.id, partial.id))).allCorrect, false, '主动结束不冒充全部掌握');
+      const failed = await runService.startRun(user.id, conversation.id, { ...base, attemptId: partial.id, requestId: randomUUID() });
+      await db.agentRun.update({ where: { id: failed.run.id }, data: { status: 'failed', error: { code: 'NETWORK', message: '暂时断开', retryable: true } } });
+      const beforeRetry = await db.message.count({ where: { conversationId: conversation.id, role: 'user' } });
+      const retry = await runService.startRun(user.id, conversation.id, { requestId: randomUUID(), retryOfRunId: failed.run.id });
+      assert.equal((retry.run.taskFrame as any).practiceWrapUp.attemptId, partial.id, '失败重试保留原轮快照');
+      assert.equal(await db.message.count({ where: { conversationId: conversation.id, role: 'user' } }), beforeRetry, '重试不重复学生消息');
+      assert.equal((await practiceWrapUpEntry(user.id, partial.id)).runId, retry.run.id);
+      assert.equal((await runService.startRun(user.id, conversation.id, { ...base, attemptId: partial.id, requestId: randomUUID() })).run.id, retry.run.id, '重进定位最新恢复运行');
+    });
+
+    await t.test('最后答对只邀请结束，继续不收尾，自然确认同次总结且重进不重复', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '等比数列练习', subjectType: 'question' });
+      const detail = await conversationService.get(user.id, conversation.id);
+      const { practiceService } = await import('../../src/services/practice.service');
+      const { practiceWrapUpEntry, practiceClosureOffer } = await import('../../src/services/practice-wrap-up');
+      const artifact = await db.artifact.create({ data: { conversationId: conversation.id, subjectRevisionId: detail.subject!.id,
+        type: 'exercise_set', version: 1, publishStatus: 'published', content: {}, exercises: { create: [
+          { order: 1, stem: '等比数列a2=6，a5=48，求a1和q。', topic: '等比数列', difficulty: 'basic', purpose: '项数差', answer: '3,2', analysis: '相除' },
+        ] } }, include: { exercises: true } });
+      const attempt = await practiceService.start(user.id, { artifactId: artifact.id });
+      const exercise = artifact.exercises[0]!;
+      await practiceService.saveAnswer(user.id, attempt.id, exercise.id, { textDraft: 'q=2，a1=3，因为q的三次方=8', draftVersion: 1 });
+      const submission = await practiceService.reviewQuestion(user.id, attempt.id, exercise.id);
+      const focus = { artifactId: artifact.id, artifactVersion: 1, attemptId: attempt.id, exerciseId: exercise.id };
+      async function focusedTurn(text: string, fields: Record<string, unknown>, requestId: string = randomUUID(), submit = false) {
+        const started = await runService.startRun(user.id, conversation.id, { requestId, text, ...focus, ...(submit ? { practiceSubmission: true } : {}) });
+        const input = JSON.stringify({ understanding: { status: 'clear' }, disposition: 'wait_user', replyIntent: 'guidance',
+          assistance: 'none', plan: plan('none'), learning: null, content: [{ type: 'paragraph', text: '本轮两种方法已理解。' }], ...fields });
+        const model = new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream([
+          { type: 'stream-start' as const, warnings: [] }, { type: 'tool-input-start' as const, id: 'reply', toolName: 'respond' },
+          { type: 'tool-input-delta' as const, id: 'reply', delta: input }, { type: 'tool-input-end' as const, id: 'reply' },
+          { type: 'tool-call' as const, toolCallId: 'reply', toolName: 'respond', input },
+          { type: 'finish' as const, finishReason: 'tool-calls' as const, usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 } },
+        ]) }) });
+        await drive(started.run.id, () => {}, undefined, { model });
+        const run = await db.agentRun.findUniqueOrThrow({ where: { id: started.run.id } });
+        assert.ok(['waiting_user', 'completed'].includes(run.status), JSON.stringify(run.error));
+        const message = await db.message.findFirstOrThrow({ where: { runId: run.id, role: 'assistant', status: 'complete' } });
+        assert.equal(model.doStreamCalls.length, 1);
+        return { run, content: message.content as any, prompt: JSON.stringify(model.doStreamCalls[0]!.prompt) };
+      }
+      const answered = await focusedTurn('q=2，a1=3，因为q的三次方=8', {
+        content: [{ type: 'paragraph', text: '项数差和首项都对了，要结束本轮练习吗？' }], assistance: 'hint',
+        practiceFeedback: { verdict: 'correct', feedback: '理解项数差', evidence: 'q=2' },
+      }, submission.requestId, true);
+      assert.equal(answered.content.practiceClosureOffer.attemptId, attempt.id);
+      assert.equal(answered.content.practiceWrapUp, undefined, '答对并不等于学生同意结束');
+      assert.equal(answered.content.collectionOffers, undefined, '确认结束前不邀请收藏');
+      assert.equal((await practiceWrapUpEntry(user.id, attempt.id)).runId, null, '只读返回入口不能代学生确认');
+      assert.match(answered.prompt, /otherAnswersCorrect/);
+      assert.equal(await db.$transaction(tx => practiceClosureOffer(tx, user.id, conversation.id, attempt.id, exercise.id)), null, '不重复邀请');
+      const continued = await focusedTurn('我还想讨论', { practiceClosure: { action: 'continue', studentQuote: '还想讨论' } });
+      assert.equal(continued.content.practiceWrapUp, undefined);
+      assert.equal((await practiceWrapUpEntry(user.id, attempt.id)).runId, null);
+      const invalid = await focusedTurn('为什么要相除', { practiceClosure: { action: 'confirm', studentQuote: '结束吧' } });
+      assert.equal(invalid.content.practiceWrapUp, undefined, '不存在的同意原话不得结束');
+      const confirmed = await focusedTurn('结束吧', { practiceClosure: { action: 'confirm', studentQuote: '结束吧' },
+        collectionOffers: [{ exerciseId: exercise.id, reason: '以后回顾项数差' }] });
+      assert.equal(confirmed.content.practiceWrapUp.attemptId, attempt.id);
+      assert.equal(confirmed.content.collectionOffers[0].question, exercise.stem);
+      assert.match(confirmed.prompt, /practiceClosureContext/);
+      assert.equal((await practiceWrapUpEntry(user.id, attempt.id)).runId, confirmed.run.id);
+      const again = await runService.startRun(user.id, conversation.id, { requestId: randomUUID(), artifactId: artifact.id,
+        attemptId: attempt.id, practiceWrapUp: true });
+      assert.equal(again.run.id, confirmed.run.id, '自然确认后再点击返回也复用同一收尾');
+      assert.equal(await db.generationJob.count({ where: { conversationId: conversation.id } }), 0);
+      assert.equal(await db.collectionEntry.count({ where: { userId: user.id, subjectId: detail.conversation.activeSubjectId! } }), 0);
     });
 
     await t.test('AC-22 普通追问后的同知识点总结由主回复提出；未掌握/伪来源不能开放手记', async () => {

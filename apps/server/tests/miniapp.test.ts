@@ -429,6 +429,14 @@ test('重试不重复添加学生消息；新运行分块不拼进已停止的�
   chat.$dispose();
 });
 
+test('讲义标题作为导航或追问草稿时显示可读公式，不把LaTeX源码交给学生', () => {
+  const { studyPreview } = miniappSandbox().load('@/utils/study-content');
+  assert.equal(studyPreview('看图：$ab$ 随 $a$ 先升后降'), '看图：ab 随 a 先升后降');
+  assert.equal(studyPreview('比较 \\(x_1\\) 与 \\(x_2^2\\)'), '比较 x₁ 与 x₂²');
+  assert.equal(studyPreview('条件 $a+b=4$'), '条件 a+b=4');
+  assert.equal(studyPreview('观察 $\\frac{a}{b}$ 的变化'), '观察 〔公式〕 的变化');
+});
+
 test('流式及排版故障的显示占位不泄漏完整或半截公式源码', () => {
   const { pendingContentNodes } = miniappSandbox().load('@/utils/study-content');
   for (const text of ['因此，**$f(x)$ 的最小值为 $3$**。', '公式 $\\frac{1}{', '先观察\\(x^2', '$$x^2+3']) {

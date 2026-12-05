@@ -44,6 +44,9 @@ import { LearningUpdateError, saveLearningUpdate, saveLearningReply } from '../s
 import { validateLearningIntent } from './learning-contracts';
 import { observeToolProgress } from './progress';
 import { recordLearningCompletion, recordLearningRecap } from '../services/summary-card';
+import { savePracticeFeedback } from '../services/practice-feedback';
+import { questionCollectionOffer, requestedCollection } from '../services/question-offer';
+import { wrapUpCollectionOffers, pendingPracticeClosure, practiceClosureOffer } from '../services/practice-wrap-up';
 import { teachingReplySystem, teachingReplyTools, usesTeachingReplyPolicy } from './teaching-reply';
 import { ReplyTranscript } from './reply-transcript';
 import { deferAnswerJudgment, isAnswerClarification } from './answer-clarification';
@@ -161,6 +164,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         solutionRequested: taskFrame.solutionRequested,
         focus: taskFrame.focus,
       });
+      if (taskFrame.practiceWrapUp) policy.allowedTools = [];
       if (taskFrame.contentProfile?.id === 'unconfigured') policy.allowedTools = policy.allowedTools.filter((name) => !['createLesson', 'createPractice', 'createSummaryCard'].includes(name));
 
       // 恢复点：先完成已有工具批次，不能重发模型请求跳过旧结果（§4.12）
@@ -273,14 +277,14 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
       ]);
 
       const acknowledgement = /^(?:我懂了|懂了|明白了)[。！!\s]*$/.test(studentText.trim());
-      const understandingRequired = !serviceText && !env().LUMA_MOCK_AGENT && usesTeachingReplyPolicy(studentText, Boolean(taskFrame.guidanceFirst), policy.subjectConfirmed, taskFrame.contentProfile?.id);
+      const understandingRequired = !taskFrame.practiceWrapUp && !serviceText && !env().LUMA_MOCK_AGENT && usesTeachingReplyPolicy(studentText, Boolean(taskFrame.guidanceFirst), policy.subjectConfirmed, taskFrame.contentProfile?.id);
       const sourcedSystem = taskFrame.readback?.sourceRouteIds?.length
         ? `${baseSystem}\n本轮自动召回已读到匹配当前知识目标的本人历史路线来源：${JSON.stringify(taskFrame.readback.sourceRouteIds)}。当前readback.status=read；只接续已提供的一般方法，不再为这一次一般续学搜索当前空会话。若追问具体旧题条件/原话仍须回读或澄清，不继承旧通过结论。`
         : baseSystem;
       const system = understandingRequired ? teachingReplySystem(sourcedSystem) : sourcedSystem;
       if (understandingRequired) tools = teachingReplyTools(tools, planning);
       const current = serviceText ? [] : protocol.slice(taskFrame.historyCount ?? 0);
-      const memory = serviceText ? { history: [] as ModelMessage[], compressedMessages: 0, summaryVersion: 0 } : await prepareContextMemory({ runId, owner, userId: conversation.userId, conversationId: run.conversationId,
+      const memory = serviceText || taskFrame.practiceWrapUp ? { history: [] as ModelMessage[], compressedMessages: 0, summaryVersion: 0 } : await prepareContextMemory({ runId, owner, userId: conversation.userId, conversationId: run.conversationId,
         userMessageId: run.userMessageId, policy, system, facts, current, tools, counters, signal: controller.signal });
       protocol.splice(0, protocol.length, ...memory.history, ...current);
       taskFrame.historyCount = memory.history.length;
@@ -321,7 +325,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         onReset: async () => { noticeEmitted = false; await resetPartial(); },
       };
       const modelTiming: ModelStepTiming = {};
-      let step = await nextAgentStep({ model: dependencies.model, purpose, requirePlan: planning, timing: modelTiming, system, messages: context.messages, tools, forceRespond: acknowledgement,
+      let step = await nextAgentStep({ model: dependencies.model, purpose, requirePlan: planning, timing: modelTiming, system, messages: context.messages, tools, forceRespond: acknowledgement || Boolean(taskFrame.practiceWrapUp),
         cacheKey: prefixCacheKey(conversation.userId, run.conversationId), abortSignal: controller.signal,
         requireReplyIntent: understandingRequired, understandBeforeReply: understandingRequired,
         ...publicStream,
@@ -355,6 +359,18 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         content: [{ type: 'paragraph', text: capabilityNotice }, ...(step.content ?? [{ type: 'paragraph', text: step.text }])],
         text: `${capabilityNotice}\n\n${step.text}` };
 
+      if (!taskFrame.practiceWrapUp && step.kind === 'respond' && step.practiceClosure?.action === 'confirm'
+        && studentText.includes(step.practiceClosure.studentQuote)) {
+        const pending = run.subjectRevisionId ? await pendingPracticeClosure(conversation.userId, run.conversationId, run.subjectRevisionId, policy.focus.attemptId) : null;
+        if (pending) {
+          const { invitationMessageId, ...snapshot } = pending;
+          taskFrame.practiceWrapUp = snapshot;
+        }
+      }
+      if (taskFrame.practiceWrapUp) {
+        if (step.kind === 'respond') step = { ...step, plan: undefined, learning: undefined, teaching: undefined, summaryOffer: undefined, collectionOffer: undefined };
+        else if (step.kind === 'plan') step = { kind: 'issue', code: 'PROTOCOL', message: '本轮只需要返回练习总结，不安排新任务。', retryable: true, usage: step.usage };
+      }
       if (step.kind === 'plan' || (step.kind === 'respond' && step.plan)) {
         if (step.kind === 'plan' && !planning) { await failRun(runId, 'PROTOCOL', '本轮目标已记录，不能重复规划', false, emit, owner); return; }
         const plan = step.plan!;
@@ -399,7 +415,13 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
       }
       // Reading facts is allowed before classifying the new turn; it cannot grant material/answer permissions.
       const readingBeforePlan = step.kind === 'tool_calls' && step.calls.length > 0 && step.calls.every((call) => call.toolName === 'readLearningContext');
-      if (planning && step.kind !== 'issue' && step.kind !== 'respond' && !readingBeforePlan) { await resetPartial(); await failRun(runId, 'PROTOCOL', '目标决策未完成，请重试', true, emit, owner); return; }
+      if (planning && step.kind !== 'issue' && step.kind !== 'respond' && !readingBeforePlan) {
+        // A provider can still return an unadvertised tool. Reject the side
+        // effect, retain a paired result, and allow the normal bounded repair.
+        step = { kind: 'issue', code: 'PROTOCOL_PLAN', retryable: true, usage: step.usage,
+          message: '本轮尚未规划，材料工具未执行。请通过respond附带plan，依据学生原话声明材料目标并回复；或先独立调用planTurn。不要要求学生重述已明确的请求。',
+          rejectedCalls: step.kind === 'tool_calls' ? step.calls : [] };
+      }
 
       if (step.kind === 'respond') {
         let reply = step;
@@ -409,14 +431,22 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           const pending = taskFrame.goals.filter((g) => !g.startedJobId && !g.completedArtifactId && !g.failure);
           if (pending.length) {
             taskFrame.goals.forEach((g) => { g.background = true; });
-            await withActiveRun(runId, owner, (tx) => tx.agentRun.update({ where: { id: runId }, data: { taskFrame: asJson(taskFrame) } }));
+            const deliveryId = `${runId}:delivery`;
+            const deliveryItems = pending.map((g) => ({ toolCallId: `${runId}:delivery:${g.type}`,
+              toolName: g.type === 'lesson' ? 'createLesson' : 'createPractice',
+              input: g.type === 'lesson' ? { target: g.target ?? '围绕当前卡点讲解', ...(taskFrame.focus?.sectionId ? { sectionRef: taskFrame.focus.sectionId } : {}) }
+                : { count: g.count ?? 2, difficulty: g.difficulty ?? 'basic' } }));
+            await withActiveRun(runId, owner, async (tx) => {
+              await tx.agentRun.update({ where: { id: runId }, data: { taskFrame: asJson(taskFrame) } });
+              await tx.toolExecution.createMany({ skipDuplicates: true, data: deliveryItems.map((item, index) => ({
+                runId, decisionId: deliveryId, toolCallId: item.toolCallId, tool: item.toolName, batchOrder: index,
+                status: 'pending', idempotencyKey: `${runId}:${deliveryId}:${item.toolCallId}`, paramsDigest: asJson({ input: item.input }),
+              })) });
+            });
             const materialPolicy = await buildPolicy({ conversationId: run.conversationId, subjectId: run.subjectId,
               action: taskFrame.action, solutionRequested: taskFrame.solutionRequested, focus: taskFrame.focus });
             const queued = await executeBatch({ userId: conversation.userId, conversationId: run.conversationId, runId, leaseOwner: owner, policy: materialPolicy, counters }, {
-              decisionId: `${runId}:delivery`, items: pending.map((g) => ({ toolCallId: `${runId}:delivery:${g.type}`,
-                toolName: g.type === 'lesson' ? 'createLesson' : 'createPractice',
-                input: g.type === 'lesson' ? { target: g.target ?? '围绕当前卡点讲解', ...(taskFrame.focus?.sectionId ? { sectionRef: taskFrame.focus.sectionId } : {}) }
-                  : { count: g.count ?? 2, difficulty: g.difficulty ?? 'basic' } })) });
+              decisionId: deliveryId, items: deliveryItems });
             if (queued.kind === 'waiting') {
               markGoalsStarted(taskFrame, queued.jobs);
               for (const job of queued.jobs) emit?.({ type: 'job.created', runId, jobId: job.jobId, artifactId: job.artifactId, artifactType: job.artifactType as 'lesson' | 'exercise_set' });
@@ -473,12 +503,12 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           const diagram = Diagram.safeParse(raw);
           if (diagram.success) inlineDiagrams.push(await presentDiagram(diagram.data));
         }
-        const nextStatus = reply.disposition === 'finish' ? 'completed' : 'waiting_user';
+        const nextStatus = taskFrame.practiceWrapUp || reply.disposition === 'finish' ? 'completed' : 'waiting_user';
         let route: Awaited<ReturnType<typeof saveLearningUpdate>> = null;
         let completion: Awaited<ReturnType<typeof recordLearningCompletion>> = null;
-        const missingLearning = !requiresEvidence && !isAnswerClarification(reply)
+        const missingLearning = !taskFrame.practiceWrapUp && !requiresEvidence && !isAnswerClarification(reply)
           ? validateLearningIntent(taskFrame, policy, reply.learning) : null;
-        let progressDeferred = Boolean(missingLearning || (reply.metadataIncomplete && !reply.learning) || reply.learningIncomplete);
+        let progressDeferred = !taskFrame.practiceWrapUp && Boolean(missingLearning || (reply.metadataIncomplete && !reply.learning) || reply.learningIncomplete);
         if (missingLearning) {
           counters.learningFailure = { message: missingLearning.message };
           // No candidate exists to save again. Keep the reply, and let the next student
@@ -500,7 +530,37 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           const savedMessage = partialMessageId ? await tx.message.update({ where: { id: partialMessageId }, data })
           : await tx.message.create({ data: { conversationId: run.conversationId, subjectId: run.subjectId, role: 'assistant',
             runId, subjectRevisionId: run.subjectRevisionId, ...data } });
-          if (!progressDeferred && !serviceText && run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') {
+          const collectionConfirmation = !taskFrame.practiceWrapUp ? await requestedCollection(tx, { userId: conversation.userId,
+            conversationId: run.conversationId, userMessageId: run.userMessageId, request: reply.collectionRequest }) : null;
+          if (collectionConfirmation) {
+            data.content = { ...data.content as object, collectionConfirmation } as Prisma.InputJsonValue;
+            await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+          }
+          if (taskFrame.practiceWrapUp) {
+            const collectionOffers = await wrapUpCollectionOffers(tx, conversation.userId, run.conversationId, taskFrame.practiceWrapUp, reply.collectionOffers);
+            data.content = { ...data.content as object, practiceWrapUp: { attemptId: taskFrame.practiceWrapUp.attemptId }, collectionOffers } as Prisma.InputJsonValue;
+            await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+          }
+          const practiceFeedback = await savePracticeFeedback(tx, { userId: conversation.userId, runId, userMessageId: run.userMessageId,
+            policy, feedback: reply.practiceFeedback, assistance: reply.assistance, draftVersion: taskFrame.practiceDraftVersion });
+          const closureOffer = !taskFrame.practiceWrapUp && practiceFeedback && policy.focus.attemptId && policy.focus.exerciseId
+            ? await practiceClosureOffer(tx, conversation.userId, run.conversationId, policy.focus.attemptId, policy.focus.exerciseId) : null;
+          if (closureOffer) {
+            data.content = { ...data.content as object, practiceClosureOffer: closureOffer } as Prisma.InputJsonValue;
+            await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+          }
+          if (reply.practiceClosure?.action === 'continue' && studentText.includes(reply.practiceClosure.studentQuote)) {
+            data.content = { ...data.content as object, practiceClosureContinued: true } as Prisma.InputJsonValue;
+            await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+          }
+          const collectionOffer = !collectionConfirmation && !taskFrame.practiceWrapUp && !policy.focus.attemptId && !isAnswerClarification(reply)
+            ? await questionCollectionOffer(tx, { userId: conversation.userId, conversationId: run.conversationId, policy,
+              reason: reply.collectionOffer?.reason, checkId: (requestMessage?.content as { learningCheckId?: string } | null)?.learningCheckId }) : null;
+          if (practiceFeedback || collectionOffer) {
+            data.content = { ...data.content as object, ...(practiceFeedback ? { practiceFeedback } : {}), ...(collectionOffer ? { collectionOffer } : {}) } as Prisma.InputJsonValue;
+            await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+          }
+          if (!taskFrame.practiceWrapUp && !progressDeferred && !serviceText && run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') {
             const saved = await saveLearningReply(tx, { revisionId: run.subjectRevisionId, conversationId: run.conversationId,
               userId: conversation.userId, runId, userMessageId: run.userMessageId, messageId: savedMessage.id,
               policy, profile: taskFrame.contentProfile ?? MATH_PROFILE, update: reply.learning,
@@ -511,7 +571,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
               await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
             }
           }
-          if (!serviceText && !isAnswerClarification(reply) && run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') taskFrame.memoryWrite = await saveTeachingUpdate(tx, { revisionId: run.subjectRevisionId, userMessageId: run.userMessageId,
+          if (!taskFrame.practiceWrapUp && !serviceText && !isAnswerClarification(reply) && run.subjectRevisionId && taskFrame.action !== 'generate_summary_card') taskFrame.memoryWrite = await saveTeachingUpdate(tx, { revisionId: run.subjectRevisionId, userMessageId: run.userMessageId,
             messageId: savedMessage.id, policy, update: reply.teaching,
             candidates: taskFrame.memoryCandidates?.map((m) => ({ ...m, action: 'add' as const, source: 'student' as const })) });
           if (run.subjectRevisionId && route && reply.learning?.action === 'update' && reply.learning.check?.action === 'evaluate' && reply.learning.check.evaluation === 'pass') {

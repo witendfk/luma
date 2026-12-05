@@ -44,6 +44,13 @@ export function parseReplyRecords(raw: unknown) {
   let learningIncomplete = false;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return { candidate, warnings, learningIncomplete };
   const value = { ...candidate } as Record<string, unknown>;
+  for (const key of ['practiceFeedback', 'practiceClosure', 'collectionOffer', 'collectionOffers', 'collectionRequest'] as const) {
+    if (value[key] !== undefined) {
+      const parsed = respondSchema.shape[key].safeParse(value[key]);
+      if (parsed.success) value[key] = parsed.data;
+      else { delete value[key]; warnings.push(`${key}: invalid optional record`); }
+    }
+  }
   if (value.summaryOffer !== undefined) {
     const parsed = respondSchema.shape.summaryOffer.safeParse(value.summaryOffer);
     if (parsed.success) value.summaryOffer = parsed.data;
@@ -102,6 +109,9 @@ export interface ModelStepTiming {
   firstToolInputMs?: number;
   toolInputChunks?: number;
   responseInputChunks?: number;
+  textCharacters?: number;
+  toolInputCharacters?: number;
+  reasoningCharacters?: number;
   publishEligibleMs?: number;
   reviewAcceptedMs?: number;
   firstSummaryMs?: number;
@@ -112,7 +122,7 @@ export interface ModelStepTiming {
 
 export type AgentStep =
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; summaryOffer?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeRecap>; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; practiceClosure?: { action: 'confirm' | 'continue'; studentQuote: string }; practiceFeedback?: import('../agent/practice-feedback').PracticeFeedback; collectionOffer?: { reason: string }; collectionOffers?: Array<{ exerciseId: string; reason: string }>; collectionRequest?: { studentQuote: string; key: string }; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; summaryOffer?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeRecap>; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'issue'; code: string; retryable: boolean; message: string; rejectedCalls?: ToolCall[]; usage?: TokenUsage };
 
@@ -301,6 +311,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
           else if (part.toolName === 'respond') { respondId = part.id; publicTextMode = Boolean(plainTeaching && streamed && rawText); }
           break;
         case 'tool-input-delta':
+          if (opts.timing) opts.timing.toolInputCharacters = (opts.timing.toolInputCharacters ?? 0) + part.delta.length;
           if (opts.timing) opts.timing.toolInputChunks = (opts.timing.toolInputChunks ?? 0) + 1;
           if (part.delta.trim()) mark('firstToolInputMs');
           if (part.id === respondId) {
@@ -312,12 +323,16 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
           }
           break;
         case 'text-delta': {
+          if (opts.timing) opts.timing.textCharacters = (opts.timing.textCharacters ?? 0) + part.text.length;
           rawText += (part as { text?: string }).text ?? (part as { delta?: string }).delta ?? '';
           if (plainService || (plainTeaching && !callsStarted && naturalText(rawText))) {
             await publish('firstTextMs', rawText.slice(streamed.length), opts.onText); streamed = rawText;
           }
           break;
         }
+        case 'reasoning-delta':
+          if (opts.timing) opts.timing.reasoningCharacters = (opts.timing.reasoningCharacters ?? 0) + part.text.length;
+          break;
         case 'error':
           return upstreamIssue(part.error);
         default:
@@ -458,7 +473,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
     } else if (streamed && text !== streamed) await reset();
     if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
-    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, summaryOffer: input.summaryOffer, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, summaryOffer: input.summaryOffer, practiceClosure: input.practiceClosure, practiceFeedback: input.practiceFeedback, collectionOffer: input.collectionOffer, collectionOffers: input.collectionOffers, collectionRequest: input.collectionRequest, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');

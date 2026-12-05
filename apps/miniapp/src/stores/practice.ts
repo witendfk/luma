@@ -35,7 +35,7 @@ export const usePracticeStore = defineStore('practice', () => {
   const answered = computed(() => attempt.value?.exercises.filter((ex) => ex.myAnswer?.textDraft?.trim() || ex.myAnswer?.photoIds.length || ex.myAnswer?.markedUnknown).length ?? 0);
   const rated = computed(() => attempt.value?.exercises.filter((ex) => ex.myAnswer?.selfEval).length ?? 0);
   const independent = computed(() => attempt.value?.exercises.filter((ex) => ex.myAnswer?.selfEval === 'independent').length ?? 0);
-  const needsPractice = computed(() => attempt.value?.exercises.filter((ex) => ex.myAnswer?.selfEval !== 'independent') ?? []);
+  const needsPractice = computed(() => attempt.value?.exercises.filter((ex) => (attempt.value?.flowVersion ?? 1) >= 2 ? ex.myAnswer?.assessment?.verdict !== 'correct' : ex.myAnswer?.selfEval !== 'independent') ?? []);
   const usedHelp = computed(() => attempt.value?.exercises.some((ex) => (ex.myAnswer?.hintsUsed ?? 0) > 0 || ex.myAnswer?.solutionViewedAt) ?? false);
   const cacheKey = () => `luma_draft:practice:${attempt.value?.id}`;
   const photoKey = () => `luma_draft:practice-photos:${attempt.value?.id}`;
@@ -78,13 +78,14 @@ export const usePracticeStore = defineStore('practice', () => {
       if (doc.type !== 'exercise_set' || doc.publishStatus !== 'published' || !doc.exercises.length) throw new Error('这份练习尚未发布');
       material.value = doc;
       const [detail, rounds] = await Promise.all([getConversation(doc.conversationId), api.listAttempts(doc.id)]);
-      const loaded = attemptId || rounds[0]?.id ? await api.getAttempt(attemptId ?? rounds[0]!.id) : null;
+      let loaded = attemptId || rounds[0]?.id ? await api.getAttempt(attemptId ?? rounds[0]!.id) : null;
+      if (loaded && loaded.id === rounds[0]?.id && loaded.stage === 'review' && (loaded.flowVersion ?? 1) < 2) loaded = await api.startAttempt(doc.id);
       if (version !== epoch) return;
       if (loaded && loaded.artifactId !== doc.id) throw new Error('练习轮次与题组不匹配');
       history.value = rounds;
       progress = detail.subjects.find((s) => s.id === doc.subjectId)?.progress ?? null;
       attempt.value = loaded;
-      if (loaded) { index.value = Math.max(0, loaded.exercises.findIndex((ex) => ex.id === loaded.currentExerciseId)); restoreDrafts();
+      if (loaded) { const currentId = loaded.currentExerciseId; index.value = Math.max(0, loaded.exercises.findIndex((ex) => ex.id === currentId)); restoreDrafts();
         if (loaded.stage === 'doing') photoDrafts.value = uni.getStorageSync(photoKey()) || {};
       }
     } catch (err) { if (version === epoch) error.value = err instanceof Error ? err.message : '练习加载失败'; }
@@ -96,6 +97,17 @@ export const usePracticeStore = defineStore('practice', () => {
     try { const loaded = await api.startAttempt(material.value.id); const rounds = await api.listAttempts(material.value.id); if (version !== epoch) return; activate(loaded, rounds); await remember().catch((err) => { saveError.value = err instanceof Error ? err.message : '作答已打开，位置稍后同步'; }); }
     catch (err) { if (version === epoch) error.value = err instanceof Error ? err.message : '无法开始练习'; }
     finally { if (version === epoch) busy.value = false; }
+  }
+  async function submitQuestion(): Promise<{ requestId: string }> {
+    if (!attempt.value || !current.value || busy.value || isHistorical.value) throw new Error('请回到当前作答');
+    if (pendingPhotos.value.length) throw new Error('请先上传或移除本题待上传照片');
+    busy.value = true;
+    try {
+      await flush();
+      const result = await api.reviewQuestion(attempt.value.id, current.value.id);
+      attempt.value = await api.getAttempt(attempt.value.id);
+      return result;
+    } finally { busy.value = false; }
   }
   function edit(patch: { textDraft?: string; photoIds?: string[]; markedUnknown?: boolean }, id = current.value?.id): void {
     if (!attempt.value || stage.value !== 'doing' || isHistorical.value || !id || busy.value) return;
@@ -263,6 +275,6 @@ export const usePracticeStore = defineStore('practice', () => {
     } finally { if (version === epoch) busy.value = false; }
   }
   return { material, attempt, loading, busy, saving, error, saveError, index, dirty, exercises, current, stage, answered, rated, independent, needsPractice, usedHelp,
-    history, isHistorical, roundNumber, refreshHistory, switchAttempt, redo,
+    history, isHistorical, roundNumber, refreshHistory, switchAttempt, redo, submitQuestion,
     pendingPhotos, photoDrafts, addPhotos, removePendingPhoto, applyTranscript, hasConflict, recoverDraft, open, start, edit, flush, remember, jump, submit, rate, complete, resume };
 });

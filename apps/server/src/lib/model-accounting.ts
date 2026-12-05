@@ -26,7 +26,7 @@ export async function reserveRunModel(input: { runId: string; owner: string; cou
   });
 }
 
-type ModelResult = { callId: string; durationMs: number; model?: string; usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number }; error?: string };
+type ModelResult = { callId: string; durationMs: number; model?: string; usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number }; error?: string; timing?: import('./model').ModelStepTiming };
 
 /** Reserve on the job under the conversation lock. A failed/abandoned call retains its conservative occupancy. */
 export async function accountJobModel(trace: JobModelTrace, purpose: string,
@@ -58,6 +58,7 @@ export async function accountJobModel(trace: JobModelTrace, purpose: string,
       if (!settleModelRequest(counters, callId, request.usage)) return callId;
       counters.calls.push({ purpose, model: request.model ?? env().LUMA_MODEL_ID, attempt: counters.modelRequests[purpose] ?? 1, durationMs: request.durationMs,
         inputTokens: request.usage?.inputTokens ?? null, outputTokens: request.usage?.outputTokens ?? null,
+        ...(request.timing ? { timing: request.timing } : {}),
         cachedInputTokens: request.usage?.cachedInputTokens ?? null, ...(request.error ? { error: request.error } : {}) });
     }
     await tx.generationJob.update({ where: { id: job.id }, data: { counters: counters as unknown as Prisma.InputJsonValue } });

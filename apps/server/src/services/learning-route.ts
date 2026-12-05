@@ -30,7 +30,7 @@ export function resolveReplyLearningFocus(before: ReplyRoute | null, after: Repl
   // can be resolved to its persisted node in the same ordered route.
   if (update?.action === 'create' && claimedNodeId) {
     const index = update.nodes.findIndex(node => node.key === claimedNodeId);
-    if (index >= 0) claimedNodeId = route.nodes[index]?.id;
+    if (index >= 0) claimedNodeId = route.nodes[route.nodes.length - update.nodes.length + index]?.id;
   }
   const check = update?.action === 'update' ? update.check : undefined;
   const evaluated = check?.action === 'evaluate' ? route.nodes.find(n => n.check?.id === check.checkId)?.id : undefined;
@@ -284,7 +284,24 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
     requireFact(quoted(textOf(goalSource.content), update.goalQuote), '学习目标必须引用学生当前请求或本次确认的原始提问，不能擅自扩展课程');
     const keys = update.nodes.map((n) => n.key);
     requireFact(new Set(keys).size === keys.length, '学习节点key重复');
-    update.nodes.forEach((node, i) => requireFact(node.prerequisites.every((key) => keys.slice(0, i).includes(key)), '前置节点必须属于本路线且排在当前节点之前'));
+    const extendCompleted = route?.status === 'active' && route.nodes.every(n => n.status === 'checked') && !update.replaces;
+    const earlierKeys = extendCompleted ? route!.nodes.map(n => n.key) : [];
+    requireFact(!keys.some(key => earlierKeys.includes(key)), '新增知识点不能覆盖已有节点');
+    update.nodes.forEach((node, i) => requireFact(node.prerequisites.every((key) => [...earlierKeys, ...keys.slice(0, i)].includes(key)), '前置节点必须属于本路线且排在当前节点之前'));
+    if (extendCompleted) {
+      const offset = route!.nodes.length;
+      await tx.learningRouteNode.createMany({ data: update.nodes.map((n, i) => ({ routeId: route!.id,
+        key: n.key, objective: n.objective, position: offset + i, prerequisites: n.prerequisites,
+        status: i === 0 ? 'learning' : 'pending', passCriteria: n.criteria as Prisma.InputJsonValue })) });
+      route = await tx.learningRoute.findUniqueOrThrow({ where: { id: route!.id }, include });
+      route = await focusNode(tx, route, route.nodes[offset]!.id);
+      if (update.initialCheck) {
+        const node = route.nodes.find(n => n.key === update.initialCheck!.nodeKey);
+        requireFact(node && node.position >= offset && node.status === 'learning', '新增短验证须属于本次新增知识点');
+        await issueCheck(tx, route, node.id, update.initialCheck, input.runId, input.messageId);
+      }
+      route = await tx.learningRoute.update({ where: { id: route.id }, data: { version: { increment: 1 } }, include });
+    } else {
     if (route && route.status !== 'ended') {
       requireFact(update.replaces?.routeId === route.id && update.replaces.expectedVersion === route.version, '已有学习路线，应继续当前路线；改目标时明确引用被替代路线版本');
       await tx.learningRoute.update({ where: { id: route.id }, data: { status: 'ended', version: { increment: 1 } } });
@@ -301,6 +318,7 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
       const node = route.nodes.find((n) => n.key === update.initialCheck!.nodeKey);
       requireFact(node && node.status === 'learning', '首次短验证应对应当前学习节点');
       await issueCheck(tx, route, node.id, update.initialCheck, input.runId, input.messageId);
+    }
     }
   } else {
     requireFact(route && route.id === update.routeId && route.version === update.expectedVersion, '路线或版本已变化，请读取当前状态后更新');

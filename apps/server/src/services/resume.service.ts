@@ -24,7 +24,7 @@ export async function learningResume(userId: string, conversationId: string): Pr
     if (attempt) {
       const ids = attempt.exerciseIds as string[], index = Math.max(0, ids.indexOf(attempt.currentExerciseId ?? ''));
       return { ...fallback, destination: 'practice', artifactId: artifact.id, attemptId: attempt.id,
-        label: attempt.stage === 'doing' ? `继续作答 · 第 ${index + 1} / ${ids.length} 题` : attempt.stage === 'review' ? '继续对照自评' : '回看本轮练习反馈' };
+        label: attempt.stage === 'doing' ? `继续作答 · 第 ${index + 1} / ${ids.length} 题` : attempt.stage === 'review' ? '继续讨论作答' : '回看本轮练习反馈' };
     }
   }
   return { ...fallback, notice: '上次的位置暂时无法恢复，已回到对话' };

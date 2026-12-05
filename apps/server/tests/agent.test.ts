@@ -253,6 +253,16 @@ test('后续出现混用调用时撤回未完成正文，不作为完整回复',
   assert.equal(step.kind, 'issue'); assert.equal(visible, ''); assert.equal(resets, 1);
 });
 
+test('规划阶段仅开放回复、规划和只读工具，保存计划后才开放材料生成', () => {
+  const planning = nativeToolSet(true);
+  assert.ok(planning.respond && planning.planTurn && planning.readLearningContext);
+  assert.equal(planning.createPractice, undefined);
+  assert.equal(planning.createLesson, undefined);
+  assert.equal(planning.createSummaryCard, undefined);
+  const planned = nativeToolSet(false);
+  assert.ok(planned.createPractice && planned.createLesson);
+});
+
 test('目标记录是单步控制调用，允许组合目标且不夹带教学', async () => {
   const step = await nextAgentStep({ model: modelFor([{ toolName: 'planTurn', input: { contentProfileId: 'math', learningIntent: 'none', goals: [{ type: 'lesson', source: 'student_request', requestKind: 'explicit', studentQuote: '请用图讲并出两题' }, { type: 'practice', count: 2 }], solutionRequested: false, memories: [] } }], 2),
     system: 'test', messages: [{ role: 'user', content: '讲解后出两道题' }], tools: nativeToolSet(true), purpose: 'test' });

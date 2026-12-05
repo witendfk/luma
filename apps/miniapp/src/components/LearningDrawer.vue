@@ -86,7 +86,7 @@ async function update(id: string, patch: { title?: string; archived?: boolean })
         <button class="drawer-button close" aria-label="关闭学习菜单" @tap="emit('close')"><LumaIcon name="close" :size="18" /></button>
       </view>
       <button class="drawer-button nav-row" @tap="emit('new')"><LumaIcon name="plus" /><text>新建对话</text></button>
-      <button class="drawer-button nav-row" @tap="navigate('/pages/notebook/index', true)"><LumaIcon name="bookmark" /><text>我的错题本</text></button>
+      <button class="drawer-button nav-row" @tap="navigate('/pages/notebook/index', true)"><LumaIcon name="bookmark" /><text>我的题集</text></button>
       <view class="history-head">
         <text>最近学习</text>
         <button class="drawer-button fold" :aria-label="expanded ? '收起学习历史' : '展开学习历史'" @tap="expanded = !expanded"><LumaIcon :name="expanded ? 'chevron-up' : 'chevron-down'" :size="15" /></button>

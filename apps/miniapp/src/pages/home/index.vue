@@ -198,7 +198,7 @@ function openConversation(id: string): void {
       <view class="guidance"><view class="soft-dot" /><text>先给提示，陪你一步步想明白</text></view>
       <view v-if="history.latest" class="continue-card">
         <view class="continue-icon"><LumaIcon name="arrow-diagonal" :size="20" /></view>
-        <view class="continue-copy"><text class="continue-label">{{ continuation?.label ?? '继续上次的学习' }}</text><view class="continue-title">{{ studyPreview(history.latest.title) }}</view></view>
+        <view class="continue-copy"><text class="continue-label">{{ studyPreview(continuation?.label ?? '继续上次的学习') }}</text><view class="continue-title">{{ studyPreview(history.latest.title) }}</view></view>
         <button class="continue-action" @tap="continueLearning">继续学习</button>
       </view>
       <view v-if="history.error" class="history-error"><text>学习记录暂时未能加载</text><button :disabled="history.loading" @tap="history.load()">重试</button></view>

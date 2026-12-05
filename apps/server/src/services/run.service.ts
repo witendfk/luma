@@ -19,6 +19,7 @@ import { createConversationTitle } from '../lib/conversation-title';
 import { practiceSource } from './lesson-practice';
 import { ContentProfileRef } from '../agent/content-profile';
 import { readLessonOffer, selectTeachingGoals } from '../agent/teaching-entry';
+import { practiceWrapUpSnapshot, wrapUpRequestId } from './practice-wrap-up';
 
 /**
  * 运行服务（设计文档 §4.5 / §4.9 / §10）：
@@ -27,6 +28,10 @@ import { readLessonOffer, selectTeachingGoals } from '../agent/teaching-entry';
 export const runService = {
   async startRun(userId: string, conversationId: string, input: TurnRequest) {
     await conversationService.getOwned(userId, conversationId);
+    if (input.practiceWrapUp) {
+      if (!input.attemptId || input.exerciseId || input.sectionId || input.action || input.practiceSubmission) throw invalidFormat('练习收尾来源无效');
+      input = { ...input, requestId: wrapUpRequestId(input.attemptId), text: '结束本轮练习，回到学习。' };
+    }
 
     if (!input.retryOfRunId && !input.text?.trim() && !input.imageAttachmentIds?.length && !input.action) throw invalidFormat('消息不能为空');
     return db.$transaction(async (tx) => {
@@ -35,8 +40,17 @@ export const runService = {
       const existing = await tx.agentRun.findUnique({
         where: { conversationId_requestId: { conversationId, requestId: input.requestId } },
       });
-      if (existing) return { run: existing, existing: true as const };
+      if (existing) {
+        const latest = input.practiceWrapUp && existing.userMessageId ? await tx.agentRun.findFirst({ where: { userMessageId: existing.userMessageId },
+          orderBy: [{ startedAt: 'desc' }, { id: 'desc' }] }) : null;
+        return { run: latest ?? existing, existing: true as const };
+      }
 
+      if (input.practiceWrapUp) {
+        const wrapped = await tx.agentRun.findFirst({ where: { conversationId,
+          taskFrame: { path: ['practiceWrapUp', 'attemptId'], equals: input.attemptId! } }, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }] });
+        if (wrapped) return { run: wrapped, existing: true as const };
+      }
       // Retry reuses an owned original message, never accepts replacement text/focus from the client.
       const source = input.retryOfRunId ? await tx.agentRun.findFirst({ where: {
         id: input.retryOfRunId, conversationId, conversation: { userId },
@@ -80,6 +94,13 @@ export const runService = {
       if (input.action === 'generate_summary_card') throw invalidFormat('请从知识点通过后的完成反馈选择生成手记');
       if (subject) await validateFocus(tx, userId, conversationId, subject.id, input);
       else if (input.artifactId || input.attemptId || input.exerciseId || input.sectionId) throw invalidFormat('请先提供学习内容');
+      const wrapUp = input.practiceWrapUp && subject ? await practiceWrapUpSnapshot(tx, userId, conversationId, subject.id, input.attemptId!) : undefined;
+      if (input.practiceSubmission) {
+        if (!input.attemptId || !input.exerciseId) throw invalidFormat('缺少提交的练习题目');
+        const answer = await tx.practiceAnswer.findUnique({ where: { attemptId_exerciseId: { attemptId: input.attemptId, exerciseId: input.exerciseId } } });
+        const pending = answer?.assessment as { requestId?: string; draftVersion?: number; status?: string } | null;
+        if (!answer || pending?.status !== 'pending' || pending.requestId !== input.requestId || pending.draftVersion !== answer.draftVersion) throw revisionConflict('作答已更新，请重新提交当前版本');
+      }
       if (input.imageAttachmentIds?.length) {
         const available = (subject?.content as { attachmentIds?: string[] } | null)?.attachmentIds ?? [];
         const owned = await tx.attachment.count({ where: { id: { in: input.imageAttachmentIds }, userId, status: 'ready' } });
@@ -101,7 +122,7 @@ export const runService = {
       const activeRoute = subject ? await tx.learningRoute.findFirst({ where: { subjectRevisionId: subject.id, status: 'active' }, orderBy: { createdAt: 'desc' } }) : null;
       const currentCheck = activeRoute?.currentNodeId ? await tx.learningCheck.findFirst({ where: { status: 'active', nodeId: activeRoute.currentNodeId }, orderBy: { createdAt: 'desc' } }) : null;
       if (input.learningCheckId && input.learningCheckId !== currentCheck?.id) throw revisionConflict('当前验证题已切换，请刷新后继续');
-      const learningCheckId = source ? (source.userMessage?.content as { learningCheckId?: string })?.learningCheckId : currentCheck?.id;
+      const learningCheckId = wrapUp ? undefined : source ? (source.userMessage?.content as { learningCheckId?: string })?.learningCheckId : currentCheck?.id;
 
       // 用户消息幂等落库（§9.1：重试不重复创建用户消息）
       const blocks: unknown[] = [];
@@ -117,7 +138,7 @@ export const runService = {
           data: { conversationId, subjectId: object.id, subjectRevisionId: subject?.id, role: 'user', content: { blocks, focus, ...(learningCheckId ? { learningCheckId } : {}) } as Prisma.InputJsonValue, requestId: input.requestId },
         });
         // Count help only after a real student turn is accepted, not when opening the question composer.
-        if (input.attemptId && input.exerciseId && input.action !== 'show_solution') {
+        if (input.attemptId && input.exerciseId && input.action !== 'show_solution' && !input.practiceSubmission) {
           await tx.$queryRaw`SELECT id FROM "PracticeAttempt" WHERE id = ${input.attemptId} FOR UPDATE`;
           const attempt = await tx.practiceAttempt.findFirst({ where: { id: input.attemptId, userId, stage: 'doing' } });
           if (attempt) await tx.practiceAnswer.upsert({ where: { attemptId_exerciseId: { attemptId: attempt.id, exerciseId: input.exerciseId } },
@@ -145,7 +166,11 @@ export const runService = {
       }
 
       const sourceFrame = taskFrameFrom(source?.taskFrame);
-      const taskFrame: TaskFrame = source ? { ...sourceFrame, goals: selectTeachingGoals(sourceFrame, []).map(({ failure, startedJobId, ...goal }) => goal), historyCount: history.length } : {
+      const practiceAnswer = input.attemptId && input.exerciseId ? await tx.practiceAnswer.findUnique({ where: { attemptId_exerciseId: { attemptId: input.attemptId, exerciseId: input.exerciseId } } }) : null;
+      const taskFrame: TaskFrame = source ? { ...sourceFrame, readback: undefined, goals: selectTeachingGoals(sourceFrame, []).map(({ failure, startedJobId, ...goal }) => goal), historyCount: history.length } : {
+        practiceSubmission: input.practiceSubmission,
+        practiceWrapUp: wrapUp,
+        practiceDraftVersion: practiceAnswer?.draftVersion,
         backgroundMaterials: true,
         guidanceFirst: Boolean(subject?.confirmedAt && (!previousTurn || previousTurn.startedAt < subject.confirmedAt)),
         lessonOffer: latestReply && !interveningInput ? readLessonOffer(latestReply.id, latestReply.content, focus) : undefined,
@@ -166,6 +191,7 @@ export const runService = {
         },
         goals,
       };
+      if (wrapUp) { taskFrame.planned = true; taskFrame.guidanceFirst = false; taskFrame.learningIntent = 'none'; taskFrame.contentProfile = { id: 'math', version: '1' }; }
 
       const run = await tx.agentRun.create({
         data: {

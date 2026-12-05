@@ -6,6 +6,7 @@ import PreviewCollectionAction from '@/components/PreviewCollectionAction.vue';
 import CollectionAction from '@/components/CollectionAction.vue';
 import LumaIcon from '@/components/LumaIcon.vue';
 import StudyText from '@/components/StudyText.vue';
+import { studyPreview } from '@/utils/study-content';
 import TeachingDiagram from '@/components/TeachingDiagram.vue';
 import { previewExampleKey, rememberPreviewLocation } from '@/mocks/workspace';
 import { useStudyPreviewStore } from '@/stores/study-preview';
@@ -174,11 +175,11 @@ function ask(section: Section, example: boolean): void {
   if (!preview.value) {
     if (!artifactId || draftOnly.value) return;
     jump(section.id);
-    const question = example ? `请给「${section.heading}」换个例子并更新这一节，保留其他小节。` : `我没理解「${section.heading}」这一步，请再引导我一下。`;
+    const question = example ? `请给「${studyPreview(section.heading)}」换个例子并更新这一节，保留其他小节。` : `我没理解「${studyPreview(section.heading)}」这一步，请再引导我一下。`;
     uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(conversationId)}&topic=${encodeURIComponent(subjectId)}&artifactId=${encodeURIComponent(artifactId)}&artifactVersion=${document.value!.version}&sectionId=${encodeURIComponent(section.id)}&question=${encodeURIComponent(question)}${example ? '&action=generate_lesson' : ''}` }); return;
   }
   jump(section.id);
-  study.ask({ kind: 'section', id: section.id, heading: section.heading, question: example ? `关于「${section.heading}」，可以换个例子解释吗？` : `我没理解「${section.heading}」这一步，请再引导我一下。` });
+  study.ask({ kind: 'section', id: section.id, heading: section.heading, question: example ? `关于「${studyPreview(section.heading)}」，可以换个例子解释吗？` : `我没理解「${studyPreview(section.heading)}」这一步，请再引导我一下。` });
   uni.navigateTo({ url: '/pages/chat/index?preview=study' });
 }
 async function practice(): Promise<void> {
@@ -207,7 +208,7 @@ async function practice(): Promise<void> {
 <template>
   <view class="reader-page" :style="{ height: pageHeight + 'px' }">
     <view v-if="preview" class="preview-label">交互预览 · 示例讲解与回复 · 仅保存在本机</view>
-    <view class="reading-navigation"><view class="tabs"><button :disabled="draftOnly" :class="{ active: tab === 'source' }" @tap="switchTab('source')">原题</button><button :class="{ active: tab === 'lesson' }" @tap="switchTab('lesson')">图文讲解</button><button :disabled="draftOnly" @tap="practice">配套练习</button></view><button class="directory-button" :disabled="!document || tab !== 'lesson'" aria-label="阅读目录" @tap="directoryOpen = true"><LumaIcon name="menu" :size="18" /></button></view>
+    <view class="reading-navigation"><view class="tabs"><button :disabled="draftOnly" :class="{ active: tab === 'source' }" @tap="switchTab('source')">原题</button><button :class="{ active: tab === 'lesson' }" @tap="switchTab('lesson')">图文讲解</button></view><button class="directory-button" :disabled="!document || tab !== 'lesson'" aria-label="阅读目录" @tap="directoryOpen = true"><LumaIcon name="menu" :size="18" /></button></view>
     <view v-if="draftOnly" class="generation-note"><text>{{ job?.status === 'failed' ? job.error?.message : ['cancelled', 'superseded'].includes(job?.status ?? '') ? '生成已结束，请返回对话重新整理' : job?.step || '正在整理讲解正文' }}</text><text v-if="document" class="generation-caption">正文草稿 · 尚未完成图文复核</text><button v-if="job?.status === 'failed'" :disabled="retrying" @tap="retryLesson">{{ retrying ? '正在重试…' : '重试生成' }}</button></view>
     <PreviewCollectionAction v-if="UI_MOCK && preview" />
     <CollectionAction v-else-if="collectionSubjectId && !draftOnly" :subject-id="collectionSubjectId" />
@@ -218,20 +219,20 @@ async function practice(): Promise<void> {
     <scroll-view v-else-if="document" class="reading-scroll" scroll-y :scroll-into-view="scrollTarget" :scroll-with-animation="false" @scroll="trackScroll">
       <view v-if="tab === 'source'" id="source-top" class="source-sheet"><text class="eyebrow">QUESTION</text><text class="source-title">回到题目本身</text><StudyText :text="document.subject" /><text class="source-note">考点由 Luma 分析，你只需要关注题目和自己的思路。</text><button class="text-link" @tap="switchTab('lesson')">继续阅读讲解 <LumaIcon name="arrow-diagonal" :size="13" /></button></view>
       <view v-else class="article">
-        <view class="article-heading"><text class="eyebrow">LESSON NOTE</text><text class="lesson-title">{{ document.title }}</text><text v-if="document.intro" class="lesson-intro">{{ document.intro }}</text><text class="reading-meta">{{ document.sections.length }} 个小节 · 按自己的节奏理解</text></view>
+        <view class="article-heading"><text class="eyebrow">LESSON NOTE</text><view class="lesson-title"><StudyText :text="document.title" /></view><text v-if="document.intro" class="lesson-intro">{{ document.intro }}</text><text class="reading-meta">{{ document.sections.length }} 个小节 · 按自己的节奏理解</text></view>
         <view v-for="(section, index) in document.sections" :id="`section-${index}`" :key="section.id" class="lesson-section">
-          <view class="section-heading"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><text>{{ section.heading }}</text></view>
+          <view class="section-heading"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><view class="heading-content"><StudyText :text="section.heading" /></view></view>
           <StudyText :text="section.body" />
           <TeachingDiagram v-if="section.diagram" :diagram="section.diagram" />
           <scroll-view v-if="section.formula" class="formula" scroll-x><text selectable>{{ section.formula }}</text></scroll-view>
           <view v-if="section.note" class="insight"><text>{{ section.note }}</text></view>
           <view v-if="!draftOnly" class="section-actions"><button @tap="ask(section, false)">这一步没懂</button><button @tap="ask(section, true)">换个例子</button></view>
         </view>
-        <button v-if="!draftOnly" class="next-step" @tap="practice"><view><text class="next-caption">接下来，试着自己做</text><text class="next-title">配套练习<text class="next-meta">同一知识点</text></text></view><LumaIcon name="arrow-diagonal" :size="20" /></button>
+        <button v-if="!draftOnly" class="next-step" @tap="practice"><view><text class="next-caption">接下来，试着自己做</text><text class="next-title">试两道同类题<text class="next-meta">同一知识点</text></text></view><LumaIcon name="arrow-diagonal" :size="20" /></button>
       </view>
     </scroll-view>
-    <view v-if="document && tab === 'lesson'" class="reading-footer"><view><text class="footer-label">正在阅读{{ draftOnly ? '草稿' : '' }}</text><text class="footer-section">{{ currentSection?.heading }}</text></view><button v-if="!draftOnly" @tap="currentSection && ask(currentSection, false)">问问这一步<LumaIcon name="arrow-diagonal" :size="13" /></button></view>
-    <view v-if="directoryOpen" class="directory-layer"><view class="scrim" @tap="directoryOpen = false" /><view class="directory"><view class="directory-title"><text>阅读目录</text><button aria-label="关闭目录" @tap="directoryOpen = false"><LumaIcon name="close" :size="18" /></button></view><button v-for="(section, index) in document?.sections" :key="section.id" class="directory-item" :class="{ selected: section.id === activeSection }" @tap="jump(section.id)"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><text>{{ section.heading }}</text><text v-if="section.id === activeSection">·</text></button></view></view>
+    <view v-if="document && tab === 'lesson'" class="reading-footer"><view><text class="footer-label">正在阅读{{ draftOnly ? '草稿' : '' }}</text><text class="footer-section">{{ studyPreview(currentSection?.heading ?? '') }}</text></view><button v-if="!draftOnly" @tap="currentSection && ask(currentSection, false)">问问这一步<LumaIcon name="arrow-diagonal" :size="13" /></button></view>
+    <view v-if="directoryOpen" class="directory-layer"><view class="scrim" @tap="directoryOpen = false" /><view class="directory"><view class="directory-title"><text>阅读目录</text><button aria-label="关闭目录" @tap="directoryOpen = false"><LumaIcon name="close" :size="18" /></button></view><button v-for="(section, index) in document?.sections" :key="section.id" class="directory-item" :class="{ selected: section.id === activeSection }" @tap="jump(section.id)"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><text>{{ studyPreview(section.heading) }}</text><text v-if="section.id === activeSection">·</text></button></view></view>
   </view>
 </template>
 
@@ -291,4 +292,8 @@ async function practice(): Promise<void> {
 .directory-item { display:flex; align-items:center; gap:22rpx; width:100%; padding:24rpx 0!important; text-align:left; color:#97a08d; font-size:27rpx; border-top:1rpx solid #edf0e5!important; }
 .directory-item.selected { color:#4f6c45; }
 .directory-item text:nth-child(2) { flex:1; }
+</style>
+
+<style scoped>
+.heading-content { flex:1; min-width:0; }
 </style>

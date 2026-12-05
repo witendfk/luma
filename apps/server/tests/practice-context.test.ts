@@ -24,6 +24,7 @@ function fixture(stage = 'summary') {
 function stub(t: TestContext, attempt = fixture()) {
   replaceMethod(t, db.conversation, 'findFirst', async () => ({ id: 'conversation' }));
   replaceMethod(t, db.practiceAttempt, 'findFirst', async (input) => {
+    if (input.where.flowVersion) return null;
     assert.deepEqual(input.where, { id: 'attempt', userId: 'student', artifact: { conversationId: 'conversation', subjectRevisionId: 'r' } });
     return attempt;
   });
@@ -108,6 +109,9 @@ test('真实SDK输入装配只附焦点题本人照片、自评和题干，不�
   replaceMethod(t, db.toolExecution, 'findMany', async () => []);
   replaceMethod(t, db.artifact, 'findMany', async () => []);
   replaceMethod(t, db.generationJob, 'findMany', async () => []);
+  replaceMethod(t, db.exercise, 'findMany', async () => []);
+  replaceMethod(t, db.collectionEntry, 'findMany', async () => [{ collectionKey: 'exercise:q2' }]);
+  replaceMethod(t, db.message, 'findMany', async () => []);
   const facts = await learningData(policy, 'student', 'conversation');
   const system = await assembleSystem(policy, { kind: 'chat', planned: true, goals: [] });
   const model = new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream([
@@ -126,6 +130,8 @@ test('真实SDK输入装配只附焦点题本人照片、自评和题干，不�
   assert.match(sent, /missing-photo/);
   assert.match(sent, /image\/png/);
   assert.doesNotMatch(sent, /other-question/);
-  assert.match(system, /学生自评，不是客观判分或掌握度/);
+  assert.match(system, /不要求学生自评/);
+  assert.match(sent, /collectedKeys/);
+  assert.match(sent, /exercise:q2/);
   assert.doesNotMatch(sent, /q1|q2参考答案|q2解析/);
 });

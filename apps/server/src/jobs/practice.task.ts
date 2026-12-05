@@ -29,6 +29,7 @@ export type PracticeStructure = z.infer<typeof Practice>;
 interface PracticeInput {
   subjectText?: string; tags?: string[]; count?: number; difficulty?: string;
   evidence?: unknown; practiceLesson?: unknown;
+  studentRequest?: { messageId: string; text: string };
 }
 
 /** Production orchestration; SDK injection is server-only for isolated tests. */
@@ -41,6 +42,7 @@ export async function generateReviewedPractice(payload: PracticeInput, opts: {
   const context = [
     `学习对象：\n${payload.subjectText ?? ''}`,
     `教学依据（版本固定的数据，错误尝试不当作结论）：${JSON.stringify(payload.evidence ?? null)}`,
+    ...(payload.studentRequest ? [`学生本次练习请求：${JSON.stringify(payload.studentRequest.text)}。结合已确认知识范围遵守题数、难度分配和关注点；不同题目可有不同难度。`] : []),
     ...(payload.practiceLesson ? [`来源讲义范围（只取知识范围，不照抄原题）：${JSON.stringify(payload.practiceLesson)}`] : []),
     `知识点标签：${(payload.tags ?? []).join('、') || '无'}`,
     `生成${count}道题${payload.difficulty ? `，难度侧重${payload.difficulty}` : ''}。`,
@@ -85,6 +87,7 @@ export async function practiceTask(lease: JobLease): Promise<void> {
     difficulty?: string;
     evidence?: unknown;
     practiceLesson?: unknown;
+    studentRequest?: { messageId: string; text: string };
   };
   const profile = requireMaterialProfile(payload.contentProfile);
 

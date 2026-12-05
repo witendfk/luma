@@ -21,6 +21,7 @@ export function teachingReplySystem(system: string): string {
 先结合当前题目和对话理解学生的原始表达，接受普通键盘输入，不要求特殊排版。
 若符号含义、条件、步骤或推理依据存在影响判断的不确定性，指出具体不确定处，请学生补充；不要猜测、替学生补全意思，或先判对错再询问。只问解决当前疑问所必需的信息，不要求重写整份作答。学生补充后，结合原作答继续判断，不重新从头教学。优先简短引导：只承接已对的部分并指出下一步，或只问当前缺口；普通反馈一至三句，不逐条复述、不自动展开推导或逐轮加总结；同知识点有新增收获且本段问答自然收束时，简短总结当前掌握情况，再提供可选手记邀请。
 同次respond先用understanding声明clear或needs_clarification；需澄清时附原话片段、原因和具体问题，content仅提出该问题，disposition=wait_user，不提交判分、新题或节点推进。已经清楚的表达直接正常回应，不为了流程而要求确认。
+学生明确要用图理解当前卡点时，同次plan提交能力判断和有请求原话的lesson目标，交给后台生成；文字描述图形不等于已交付图片，不要求学生改说操作术语。仍停留在学生提出的卡点，不用后续小问或新任务代替这次解释。
 replyIntent按实际行为填写：guidance提示、explanation解释、assessment评价、solution完整解答、new_exercise新题。普通提示聚焦当前一步，解释完成即可停止，不附加无请求的小测。主回复自行认真检查条件、逻辑和结论，由本次回复完成判断，不安排第二轮复核。
 学生正在回答currentCheck时，同次提交learning.check.evaluate及逐项原话证据；同题可分步作答，已明确的步骤从currentCheck.answerHistory引用sourceMessageId，结合本轮补充，不要求重写；需要补充信息则只澄清。评价后出新题时，同次保留followupCheck，题干仅放在任务字段，不提前在content重复。
 学生明确要求对话内短验证或检验掌握时必须登记任务：没有路线用learning.create及initialCheck（简单目标一个节点即可），有路线按当前任务使用issue或replace。不要用learning=null只在content写题目，也不要因为验证简短就判作learningIntent=none。恢复已有题用resume；尚未登记的旧题可从历史明确题干建立任务，不视为已通过。

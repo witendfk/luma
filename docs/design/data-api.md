@@ -52,7 +52,7 @@
 | `ToolExecution` | `decisionId`、原生 `toolCallId`、状态、幂等键及任务引用；支持批次待执行队列与每个调用唯一结果 |
 | `Message` | 保留当前结构化内容和完成状态；用户消息与助理消息分别关联运行，重试不重复创建用户消息 |
 
-前台任务创建、消息与终态更新遵守同会话短事务约定。学习对象修改与后台发布共用会话记录锁，保证版本检查和更新不交错。后台任务完成不自动覆盖学生后来选中的练习或讲义焦点。
+前台任务创建、消息与终态更新遵守同会话短事务约定。学习对象修改与后台发布共用会话记录锁，保证版本检查和更新不交错。后台任务完成不自动覆盖学生后来选中的练习或讲义焦点。生成任务额外快照发起消息的studentRequest（真实messageId/text），不依赖模型可选记忆复述本轮要求；worker按当前请求和target解释范围，完整题干仅作背景，学生暂不讨论的内容不得因此进入讲义。
 
 ## 2 接口与事件
 
@@ -86,15 +86,15 @@
 | `GET /practice-attempts/:id` | 读取题目、进度及本人作答 |
 | `PUT /practice-attempts/:id` | 保存当前exerciseId；已完成轮次只读 |
 | `PUT /practice-attempts/:id/answers/:exerciseId` | 保存草稿、图片、提示记录或自评 |
-| `POST /practice-attempts/:id/submit` | 提交作答，进入自评 |
-| `POST /practice-attempts/:id/complete` | 校验自评齐全并完成本轮 |
+| `POST /practice-attempts/:id/submit` | 旧版自评接口，仅兼容历史客户端 |
+| `POST /practice-attempts/:id/complete` | 学生主动结束本轮，未完成题不视作掌握 |
 | `POST /practice-attempts/:id/redo` | `{mode: all / needs_practice, requestId}`；最新完成轮次显式重做，返回新轮次AttemptView |
 | `GET /collections`、`GET/PUT /collections/:subjectId` | 对象级查询/保存；支持 view=all/question/knowledge/lesson/practice、keyword、reviewStatus、cursor、limit |
 | `GET /conversations/:id/resume` | 只读续学投影：最近对象、目标页面、章节或最新练习轮次及标签；失效位置返回chat与notice，归档/越权拒绝 |
 | `DELETE /collections/:subjectId` | 软取消收藏，保留笔记、复习状态、材料和练习 |
 | `POST /feedback` | 记录模型内容错误反馈 |
 
-收藏列表在分页前按最新对象版本过滤题干与标签；搜索按字面匹配，`%/_`不作为通配符。讲解/练习视角以该对象存在已发布对应材料为条件，允许读取旧版本。按`collectedAt DESC, id DESC`稳定排序，cursor为收藏记录ID；返回`items/nextCursor/total`，total为该账号全部有效收藏数，不是当前筛选计数。详情以subjectId读取，未收藏返回null，软取消后仍可读；包含最新内容、本人可读原图ID、该对象全部已发布材料的版本/原内容版本/历史标志及本人轮次元数据，不附带题目答案或解析。正式作答/解析权限仍由材料与练习接口控制。笔记最长2000字，复习状态独立于练习自评；重复保存与重新收藏保留原笔记/状态。
+收藏列表在分页前按最新对象版本过滤题干与标签；搜索按字面匹配，`%/_`不作为通配符。讲解/练习视角以该对象存在已发布对应材料为条件，允许读取旧版本。按`collectedAt DESC, id DESC`稳定排序，cursor为收藏记录ID；返回`items/nextCursor/total`，total为该账号全部有效收藏数，不是当前筛选计数。详情以collectionKey读取（历史收藏兼容subjectId，具体题为exercise:ID或check:ID），未收藏返回null，软取消后仍可读；包含最新内容、本人可读原图ID、该对象全部已发布材料的版本/原内容版本/历史标志及本人轮次元数据，不附带题目答案或解析。正式作答/解析权限仍由材料与练习接口控制。笔记最长2000字，复习状态独立于练习自评；重复保存与重新收藏保留原笔记/状态。
 
 续学从会话内最近更新的LearningProgress选择对象，校验内容版本、材料、章节和本人轮次；练习始终恢复对应题组的最新轮，历史只读不成为当前轮。GET不写焦点、时间、不创建轮次或触发模型；真实学习位置保存更新会话lastActiveAt。
 
@@ -142,7 +142,7 @@
 - 消息按 `subjectId` 筛选，省略时取当前焦点；发送带 `subjectId` 与 `expectedRevision`。与当前焦点不符的迟到输入被拒绝。
 - 修改题干只增加当前对象版本并清除该对象的材料定位；旧材料和轮次继续保留。后台发布及运行保护按来源对象内的最新版本检查，不按整段会话最大版本检查。
 - 学习进度并发版本独立于题干版本。材料/章节/轮次/题号必须属于该版本；损坏或过期定位在读取时回退对话入口，不以 GET 改写历史。
-- `PracticeAttempt`共享DTO包含conversationId及`exercises[].myAnswer`，无顶层answers；历史查询接口已提供。普通开始锁定题组并复用最近轮次，不通过重复POST实现重做；显式重做持久化redoRequestId、redoOfAttemptId、redoMode，用户与请求标识联合唯一；题组行锁串行创建，仅允许从本人最新已完成轮次发起。相同请求同来源/模式返回原结果，异内容冲突；不同请求不能从同一个旧轮次重复创建。mode=all选择原题组全题，mode=needs_practice选择来源轮次自评partial/stuck题，空范围拒绝。新轮次doing、答案隐藏且作答/照片/自评为空，旧轮次完整保留。同版本同内容的草稿重试幂等，不同内容的旧版本拒绝。submit/complete重复调用返回现有结果，不重设完成时间；提交后禁止修改原作答，完成后整轮只读。
+- `PracticeAttempt`共享DTO包含conversationId及`exercises[].myAnswer`，无顶层answers；历史查询接口已提供。普通开始锁定题组并复用最近轮次，不通过重复POST实现重做；显式重做持久化redoRequestId、redoOfAttemptId、redoMode，用户与请求标识联合唯一；题组行锁串行创建，仅允许从本人最新已完成轮次发起。相同请求同来源/模式返回原结果，异内容冲突；不同请求不能从同一个旧轮次重复创建。mode=all选择原题组全题，mode=needs_practice在新流程选择未作答或尚未correct的题，旧流程选择自评partial/stuck题，空范围拒绝。新轮次doing、答案隐藏且作答/照片/自评为空，旧轮次完整保留。同版本同内容的草稿重试幂等，不同内容的旧版本拒绝。submit/complete重复调用返回现有结果，不重设完成时间；新流程提交固定草稿版本但允许后续修改，修改即清除旧反馈；完成后整轮只读，旧自评流程提交后仍冻结原稿。
 - 配套练习的生成与作答轮次分开去重。讲义入口提交`generate_practice + practiceMode=ensure`及准确artifactId/artifactVersion，不接受章节/练习焦点。服务端在会话锁下按`practiceSource={artifactId,artifactVersion,subjectRevisionId,scope:whole_lesson,count:2,difficulty:basic}`查找或创建；复用成功/生成中任务，失败不自动付费重试，停止或失效任务不复用。普通自由输入未带ensure时可请求新一组，不覆盖原题。任务保存来源讲义内容快照供生成/复核，发布再核对来源版本。旧任务只通过已有evidence.focus中的准确整份讲义引用和相同训练参数关联，无法确认来源时不猜测。
 - 取消收藏记录 `removedAt`，重新收藏复用原行。列表只展示未取消项，详情可读回保留的笔记。
 - 归档/恢复/重命名不更新学习时间；真实新消息在创建运行事务内取消归档，前端不预先发恢复请求。
@@ -224,7 +224,7 @@
 - 邀请中由服务端固定sourceMessageIds、evaluationIds与coverageHash；来源限当前对象版本及该知识点的已绑定作答/助手消息；额外同知识点追问由summaryOffer.sourceMessageIds引用实际已读消息，不默认全收单节点会话。安全消息上限24条（学生/助手区分），评价历史上限100条。保存已验证知识点目标、各次check/evaluation ID、本人答案原文及条件结果，不只用最后一题。后续点击只读该邀请快照，不混入之后的对话。模型不得提供任意地址、来源或凭据；总结只覆盖该知识点，不把下一节点待答题写成已学结论。
 - 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，作为首次邀请兼容键；后续邀请为该知识点生成:recap:<coverageHash>快照键，同一邀请重复点击返回原任务，新增学习快照允许新任务，任何邀请本身不自动创建任务。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
 - `learning.completed`事件包含id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted；首次邀请使用稳定键，后续recap=true并带覆盖快照引用，不包含新任务jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。显式点击后图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
-- 最小任务仅一次教学模型构图调用（复用对话适配层的submitKnowledgeNote原生工具）→本地结构/边界/排版检查及绘图→私有PNG发布。不调用独立图片模型、不追加模型复核或自动修正；失败显式重试，不重跑新自动任务的学习评价。检查点包含engine=knowledge-note-minimal-v1、note、imageKey；无效构图另存candidate及有界diagnostics，仅供服务端诊断，不能当合法note发布；排版失败清除无效构图以供下次显式重试重新生成，存储失败可复用合法构图。发布标记validation=local、reviewed=false，不冒充模型复核通过；旧reviewed=true成果仍可读取。读取成果不返回内部构图和存储键。
+- 最小任务仅一次教学模型构图调用（复用对话适配层的submitKnowledgeNote原生工具）→本地结构/边界/排版检查及绘图→私有PNG发布。不调用独立图片模型或额外数学复核；生成来源单独提供knowledgeScope（节点objective和原始passCriteria），题干与作答仅作证据而非内容模板。新版模型只交付内容和语义分格，不接受坐标或文字框尺寸；本地自然排版按内容撑开高度，避免尺寸不足造成生成失败。结构或实际资源渲染失败时最多进行一次内容结构修复，不以增加模型调用解决文字框高度。仍失败则原卡显式重试，不重跑新自动任务的学习评价。检查点包含engine=knowledge-note-flow-v3、version=2的内容结构、imageKey；无效构图另存candidate及有界diagnostics，仅供服务端诊断，不能当合法note发布；排版失败清除无效构图以供下次显式重试重新生成，存储失败可复用合法构图。发布标记validation=local、reviewed=false，不冒充模型复核通过；旧reviewed=true成果仍可读取。读取成果不返回内部构图和存储键。
 - 成果读取及`GET /artifacts/:id/images/0`校验本人/已发布及有效图片状态（本地校验的新引擎或已复核旧成果），图片private/no-store。独立页支持放大、保存稳定学习对象及返回来源；收藏不是额外生图。图像暂存沿用开发私有目录，部署存储另见B07。
 - 首次全部通过后完成反馈保持历史稳定。再次有效通过或主回复summaryOffer提出同知识点阶段收束邀请时，产生本轮learningCompletion并带recap=true，当前掌握状态未全部checked或原话/节点来源不符则不开放邀请。recap只表示再次整理，不写新通过记录或重复庆祝；模型同时在content总结当前掌握情况。旧邀请的按钮在有更新时退为历史；新任务runId关联最新邀请，快照级去重。当前未重新通过则拒绝新生成，已有任务仍可查看/原卡恢复。旧独立图片适配器只保留兼容，当前手记不走专用图片模型。
 
@@ -305,8 +305,20 @@ RunCounters.timing区分firstTeachingEmittedAt/firstTeachingMs与replyCompletedA
 
 首次自动召回从本人最近20条路线按当前目标的保守词项重合排序至多5条；明确主题的接续仍按相关性筛选，仅无主题的“继续上次没学完的内容”保留最近候选供澄清。候选标注candidate_only，词项检索可能漏同义表达，不能冒充语义证明；显式`readLearningContext(ref=prior_learning,query)`仍可按目标搜索。新会话明确接续通用方法且实际加载到相关路线时，readback可记录read及sourceRouteIds，不要求再搜索当前空会话；原话、具体条件、更正、第二种方法等仍须精确回读/澄清。只读取method/difficulty/open_question，不将旧题request升级为新题偏好。`readLearningContext(ref=prior_learning)`只查询本人其他版本的近期路线与无答案的通用讲法/卡点，historicalStatus明确是历史证据，不传旧题条件或答案权限。证据包在SQL按当前范围和权限过滤后再裁剪一般记录；相关conflicted单独保护，不先用其他范围的新记录挤掉。
 
-题组读取和练习轮次投影的答案隔离同时包含purpose：提交前返回空字符串，答案解析按原规则隐藏；提交后的自评/回顾才开放训练目的。手记材料与images/0读取共用summaryCardImageReady：published归属守卫之外，须有imageKey，且reviewed=true或受支持新旧engine及validation=local。新engine不得只更新worker而遗漏两个读取入口。
+题组读取和练习轮次投影的答案隔离同时包含purpose：提交前返回空字符串，答案解析按原规则隐藏；新流程不因提交开放训练目的；旧流程的自评/回顾按历史权限读取。手记材料与images/0读取共用summaryCardImageReady：published归属守卫之外，须有imageKey，且reviewed=true或受支持新旧engine及validation=local。新engine不得只更新worker而遗漏两个读取入口。
 
 ### 学习记录保存恢复
 
 `POST /api/runs/:id/learning-record`仅重试原运行保留的pendingLearning候选；不新建运行、不调用模型。持会话锁校验所有者、无活动运行、对象版本及原评价依据，沿用saveLearningReply和完成事件事务；已保存重试幂等。过时或无效候选返回冲突，原文保持。消息content.learningRecord投影pending/saved和retryable，不向客户端暴露候选评分参数。收藏查询view支持summary_card，列表hasSummary表示已发布手记。
+
+完成当前路线的全部节点后，学生请求学习新的知识点时，可在原路线追加不同key节点，保留旧节点、考察条件、评价和手记来源；新前置只能引用该路线既有已完成节点或本批前序节点。未完成路线的目标变更仍须显式版本匹配，不覆盖原进度。
+
+知识手记输出预留使用模型已配置最大输出能力与扣除本次完整输入后的剩余窗口两者较小值，不再写死10000 token。仅知识手记工具请求对GLM关闭额外思考并指定提交工具；对话教学的思考配置不变。输出类型只记录字符数量与耗时，不记录或展示私有思考内容。
+
+### 对话练习与具体题收藏（2026-12）
+
+PracticeAttempt.flowVersion区分旧自评和新对话流程；PracticeAnswer.assessment存固定draftVersion、幂等请求ID、主回复来源runId、verdict及feedback。POST /practice-attempts/:id/review固定当前题版本，重复提交复用请求；TurnRequest.practiceSubmission仅接受与该版本匹配的请求，主回复同事务保存反馈、对话中补充的answerText与累计帮助来源，原始草稿不被覆盖；旧版本/外题/无作答依据不登记。返回doing继续引导，全部correct转summary；自评字段保留历史兼容。
+
+练习结束确认按钮使用TurnRequest.practiceWrapUp及attemptId，服务端按轮次派生唯一requestId，校验本人、当前来源版本与summary阶段并快照最终反馈。GET /practice-attempts/:id/wrap-up只读取已有收尾run/message供重进定位；没有学生明确确认时只读，不调用turn。最后一道题评价事务验证全轮有效反馈后写消息practiceClosureOffer；自然语言确认由respond.practiceClosure提交action及studentQuote，校验本轮原话和本人当前未收尾轮次后，同次主回复采用快照收尾。GET和按钮去重也识别自然语言确认的run。TaskFrame.practiceWrapUp固定allCorrect、题目、最终作答、帮助来源及可收藏候选；旧反馈从其run学生消息恢复补答。收尾模型只读该快照，不重放历史错稿，不更新路线或创建材料。回复存practiceWrapUp.attemptId及含真实题干的collectionOffers数组，收藏候选须来自本轮已正确且获得帮助的题，并二次排除已收藏/已邀请。失败显式重试沿用原学生消息与快照；重复进入只读恢复。
+
+CollectionEntry.collectionKey按原学习对象ID、exercise:题ID或check:验证题ID唯一，source保留服务端解析的题干、知识点、来源版本及作答引用。迁移将旧收藏key填回subjectId，保留数据。/collections/:key复用增删查改接口，所有来源先校验账号所有权；具体题目收藏不退化为整段会话。

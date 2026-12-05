@@ -293,6 +293,15 @@ export async function readLearningContext(ctx: Pick<BatchExecutionContext, 'user
         submittedAt: attempt.submittedAt,
         completedAt: attempt.completedAt,
         assessmentSource: 'student_self_report',
+        flowVersion: attempt.flowVersion,
+        roundProgress: {
+          total: (attempt.exerciseIds as string[]).length,
+          otherAnswersCorrect: (attempt.exerciseIds as string[]).filter(id => id !== ctx.policy.focus.exerciseId).every(id => {
+            const answer = attempt.answers.find(a => a.exerciseId === id);
+            const result = answer?.assessment as { status?: string; verdict?: string; draftVersion?: number } | null;
+            return result?.status === 'reviewed' && result.verdict === 'correct' && result.draftVersion === answer?.draftVersion;
+          }),
+        },
         exercises: attempt.artifact.exercises
           .filter((ex) => ids.includes(ex.id))
           .map((ex) => ({ id: ex.id, order: ex.order, stem: ex.stem, topic: ex.topic, difficulty: ex.difficulty,
@@ -304,6 +313,7 @@ export async function readLearningContext(ctx: Pick<BatchExecutionContext, 'user
           markedUnknown: a.markedUnknown,
           hintsUsed: a.hintsUsed,
           selfEval: a.selfEval,
+          assessment: a.assessment,
           solutionViewedAt: a.solutionViewedAt,
         })),
       },
@@ -388,6 +398,13 @@ async function createMaterialJob(
     sourceLesson = LessonSource.parse({ artifactId: artifact.id, artifactVersion: artifact.version, sectionId, lesson: (artifact.content as { lesson?: unknown }).lesson });
     if (!sourceLesson.lesson.sections.some((s) => s.id === sectionId)) return { kind: 'error', code: 'INVALID_INPUT', retryable: false, message: '原段落不存在' };
   }
+  // Snapshot the initiating student's actual words, independently of optional
+  // model-written memories. A shortened target must not erase their scope.
+  const initiatingRun = await db.agentRun.findUnique({ where: { id: ctx.runId }, select: { userMessageId: true } });
+  const initiatingMessage = initiatingRun?.userMessageId ? await db.message.findFirst({ where: {
+    id: initiatingRun.userMessageId, conversationId: ctx.conversationId, subjectRevisionId: subject!.id,
+    role: 'user', status: 'complete',
+  }, select: { id: true, content: true } }) : null;
   const payload = {
     contentProfile: frame.contentProfile ?? { id: 'math', version: '1' },
     ...(diagramSupport?.success ? { diagramSupport: diagramSupport.data } : {}),
@@ -401,6 +418,7 @@ async function createMaterialJob(
     ...(source ? { practiceSource: source, practiceLesson } : {}),
     answerPermission: ctx.policy.allowSolution,
     teachingMode: ctx.policy.teachingMode ?? 'question',
+    ...(initiatingMessage ? { studentRequest: { messageId: initiatingMessage.id, text: textOf(initiatingMessage.content) } } : {}),
     evidence: await evidencePack(ctx),
     ...(sourceLesson ? { sourceLesson } : {}),
   };

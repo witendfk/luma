@@ -26,6 +26,8 @@ export const TurnRequest = z.object({
   sectionId: z.string().optional(),
   attemptId: z.string().optional(),
   exerciseId: z.string().optional(),
+  practiceSubmission: z.boolean().optional(),
+  practiceWrapUp: z.boolean().optional(),
   /** Reader entry means open/ensure its default set; free requests keep the new-generation semantics. */
   practiceMode: z.literal('ensure').optional(),
   /** 显式重试来源运行（设计文档 §10：显式重试携带新 requestId 及 retryOfRunId） */
@@ -156,6 +158,7 @@ export interface AttemptAnswerView {
   textDraft: string | null; photoIds: string[]; markedUnknown: boolean;
   hintsUsed: number; solutionViewedAt: string | null;
   selfEval: 'independent' | 'partial' | 'stuck' | null; draftVersion: number;
+  assessment?: { status: 'pending' | 'reviewed'; requestId?: string; draftVersion: number; verdict?: 'correct' | 'partial' | 'incorrect' | 'unclear'; feedback?: string; runId?: string; assistance?: string; answerText?: string } | null;
 }
 export interface ExerciseView {
   id: string; order: number; stem: string; topic: string; difficulty: string; purpose: string;
@@ -164,6 +167,7 @@ export interface AttemptView {
   id: string; artifactId: string; conversationId: string; subjectId: string; subjectRevisionId: string;
   stage: 'intro' | 'doing' | 'review' | 'summary'; currentExerciseId: string | null;
   submittedAt: string | null; completedAt: string | null; answersHidden: boolean;
+  flowVersion?: number;
   exercises: Array<ExerciseView & { answer?: string; analysis?: string; myAnswer: AttemptAnswerView | null }>;
 }
 export interface AttemptHistoryItem {
@@ -178,6 +182,8 @@ export interface CollectionView {
   type: 'question' | 'knowledge'; tags: string[]; note: string | null;
   reviewStatus: 'to_review' | 'reviewed'; collectedAt: string; removedAt: string | null;
   hasLesson: boolean; hasPractice: boolean; hasSummary?: boolean;
+  collectionKey?: string;
+  source?: { kind: 'exercise' | 'check'; id: string; artifactId?: string; attemptId?: string; artifactVersion?: number; revisionId: string; text: string; topic?: string; messageId?: string } | null;
 }
 export interface CollectionMaterial {
   id: string; type: 'lesson' | 'exercise_set' | 'summary_card'; title: string; version: number;

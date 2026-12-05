@@ -17,6 +17,7 @@ import MessageBubble from '@/components/MessageBubble.vue';
 import ThinkingIndicator from '@/components/ThinkingIndicator.vue';
 import StudyText from '@/components/StudyText.vue';
 import { studyPreview } from '@/utils/study-content';
+import CollectionAction from '@/components/CollectionAction.vue';
 import LearningCompletion from '@/components/LearningCompletion.vue';
 import MaterialTaskCard from '@/components/MaterialTaskCard.vue';
 import LearningRoute from '@/components/LearningRoute.vue';
@@ -130,6 +131,25 @@ async function generateSummary(completion: import('@luma/shared').LearningComple
   await store.generateSummary(completion);
   if (!store.summaryErrors[completion.id]) scrollToEnd();
 }
+async function confirmPracticeEnd(attemptId: string): Promise<void> {
+  if (!ready.value) return;
+  try {
+    const attempt = await request<import('@luma/shared').AttemptView>({ method: 'GET', path: `/api/practice-attempts/${encodeURIComponent(attemptId)}` });
+    if (attempt.conversationId !== store.currentId || attempt.subjectRevisionId !== store.subject?.id) throw new Error('请回到当前练习继续');
+    const entry = await request<{ requestId: string; runId: string | null; messageId: string | null }>({ method: 'GET', path: `/api/practice-attempts/${encodeURIComponent(attemptId)}/wrap-up` });
+    if (entry.messageId) { await showSavedMessage(entry.messageId); return; }
+    if (entry.runId) { await store.refresh(); return; }
+    endFocus();
+    await store.send('结束本轮练习，回到学习。', undefined, 'question', undefined, { requestId: entry.requestId, learningCheckId: undefined },
+      { artifactId: attempt.artifactId, attemptId, practiceWrapUp: true });
+    scrollToEnd();
+  } catch (err) { store.error = err instanceof Error ? err.message : '暂时未能结束，请重试'; }
+}
+async function continuePracticeDiscussion(): Promise<void> {
+  if (!ready.value) return;
+  await store.send('先不结束，我还想继续讨论。', undefined, 'question', undefined, undefined, exerciseFocus.value ?? undefined);
+  scrollToEnd();
+}
 const targetTask = computed(() => store.materialTasks.find((task) => task.jobId === targetJobId.value));
 const unanchoredTarget = computed(() => targetTask.value && !Object.values(cardsByMessage.value).some((tasks) => tasks.some((task) => task.id === targetTask.value!.id)) ? targetTask.value : null);
 function focusMaterial(): void {
@@ -142,6 +162,7 @@ const currentTaskPending = computed(() => store.materialTasks.some((t) => !t.his
 const streaming = computed(() => store.generating && store.messages.some((m) => m.runId === store.currentRunId && m.role === 'assistant' && m.incomplete && (m.text || m.reasoningSummary)));
 const subquestions = computed(() => store.subject?.subquestions ?? []);
 const activePart = computed(() => subquestions.value[store.subject?.activeSubquestionIndex ?? 0]);
+let submissionRequestId: string | undefined;
 const confirmLabel = computed(() => store.subject?.content.intent === 'practice' ? '确认范围，开始练习' : isKnowledge.value ? '确认范围，开始讲解' : '题目无误，继续');
 onHide(() => { if (!UI_MOCK) void store.saveDraft(draft.value).catch(() => { store.error = '草稿暂未保存，请重试'; }); pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); clearTimeout(scrollTimer); scrollTimer = undefined; });
 // 离开页面前先存一次草稿：只存属于当前会话的，失败静默。
@@ -150,6 +171,18 @@ onLoad(async (query) => {
   try {
     if (query?.id) {
       await openLearning(query.id, query.topic);
+      if (query.wrapUpAttemptId) {
+        endFocus();
+        const attempt = await request<import('@luma/shared').AttemptView>({ method: 'GET', path: `/api/practice-attempts/${encodeURIComponent(query.wrapUpAttemptId)}` });
+        if (attempt.conversationId !== query.id || attempt.subjectId !== store.activeSubjectId || attempt.subjectRevisionId !== store.subject?.id) throw new Error('练习来源已变化，请回到原练习查看');
+        const entry = await request<{ requestId: string; runId: string | null; messageId: string | null }>({ method: 'GET', path: `/api/practice-attempts/${encodeURIComponent(attempt.id)}/wrap-up` });
+        if (entry.messageId) await showSavedMessage(entry.messageId);
+        else {
+          const offer = [...store.messages].reverse().find(message => message.practiceClosureOffer?.attemptId === attempt.id);
+          if (offer) await showSavedMessage(offer.id);
+        }
+        return;
+      }
       if (query.materialJobId) { targetJobId.value = query.materialJobId; focusMaterial(); }
       if (query.attemptId && query.exerciseId && query.artifactId) {
         const attempt = await request<import('@luma/shared').AttemptView>({ method: 'GET', path: `/api/practice-attempts/${encodeURIComponent(query.attemptId)}` });
@@ -169,12 +202,27 @@ onLoad(async (query) => {
       // 上次因登录过期没发出去的文字：回到它所属的会话时放回输入框。带着问题跳进来的，以跳转的问题为准。
       if (!query.question) restorePendingTurn();
       if (query.question) { try { draft.value = decodeURIComponent(query.question); } catch { draft.value = query.question; } }
+      if (query.practiceSubmission === '1' && query.submissionRequestId && exerciseFocus.value) {
+        submissionRequestId = query.submissionRequestId;
+        await onSend();
+      }
       if (query.action === 'generate_lesson' || query.action === 'generate_practice') { preparedAction = query.action; preparedQuestion = draft.value; }
       if (query.practiceMode === 'ensure' && preparedAction === 'generate_practice' && lessonFocus.value && !lessonFocus.value.sectionId) preparedPracticeMode = 'ensure';
+      if (query.messageId) {
+        await showSavedMessage(query.messageId);
+      }
     }
     else { store.reset(); if (query?.text) await store.send(decodeURIComponent(query.text), undefined, query.type === 'knowledge' ? 'knowledge' : 'question', query.intent === 'practice' ? 'practice' : query.intent === 'knowledge' ? 'knowledge' : 'question'); }
   } catch (err) { store.error = err instanceof Error ? err.message : '对话加载失败'; }
 });
+async function showSavedMessage(id: string): Promise<void> {
+  while (!store.messages.some(message => message.id === id) && store.olderCursor) {
+    const cursor = store.olderCursor;
+    await store.loadOlderMessages();
+    if (store.olderCursor === cursor) break;
+  }
+  if (store.messages.some(message => message.id === id)) { followOutput.value = false; await nextTick(); scrollTarget.value = `msg-${id}`; }
+}
 function scrollToEnd(): void {
   followOutput.value = true; newOutput.value = false;
   scrollTarget.value = '';
@@ -217,7 +265,7 @@ async function loadOlder(): Promise<void> {
 }
 watch(() => store.currentId, () => { followOutput.value = true; newOutput.value = false; editorOpen.value = false; editorError.value = ''; summaryOpen.value = false; saved.value = false; });
 watch(() => store.subject?.id, () => { endFocus(); summaryOpen.value = false; processOpen.value = false; syncPreview(); });
-watch(() => store.generating, (value) => { if (!value) syncPreview(); });
+watch(() => store.generating, (value) => { if (!value) { syncPreview(); if (store.messages.at(-1)?.practiceWrapUp) endFocus(); } });
 watch(draft, (value) => {
   // 进到输入框的内容（服务端草稿、继续学习、学生输入）都归属于当时所在的会话；离开时只保存归属一致的草稿。
   draftOwner = store.currentId;
@@ -250,10 +298,10 @@ async function onSend(): Promise<void> {
   // 发送前暂存：这一轮若因登录过期没发出去，重新登录后回到同一个会话时恢复到输入框。
   const sentAt = sessionVersion();
   stashPendingTurn(text, store.currentId); sentSession = sentAt;
-  await store.send(text, text === preparedQuestion ? preparedAction : undefined, 'question', undefined, undefined, { ...(exerciseFocus.value ?? lessonFocus.value ?? {}), ...(ensure ? { practiceMode: 'ensure' as const } : {}) });
+  await store.send(text, text === preparedQuestion ? preparedAction : undefined, 'question', undefined, submissionRequestId ? { requestId: submissionRequestId } : undefined, { ...(exerciseFocus.value ?? lessonFocus.value ?? {}), ...(submissionRequestId ? { practiceSubmission: true } : {}), ...(ensure ? { practiceMode: 'ensure' as const } : {}) });
   // 本轮因登录过期或退出作废：输入框原样保留，暂存的文字留给重新登录后恢复。
   if (sentAt !== sessionVersion()) return;
-  if (!store.error) { draft.value = ''; preparedAction = undefined; preparedQuestion = ''; preparedPracticeMode = undefined; }
+  if (!store.error) { submissionRequestId = undefined; draft.value = ''; preparedAction = undefined; preparedQuestion = ''; preparedPracticeMode = undefined; }
 }
 // 本轮被服务端接收（开始运行）或结束：登录态没变就清掉暂存；登录过期时会话已变，暂存保留待恢复。
 watch(() => store.currentRunId || !store.generating, (settled) => {
@@ -338,7 +386,7 @@ function confirmProcess(text: string, subjectRevisionId: string): void {
 async function save(): Promise<void> {
   if (!store.currentId || !store.subject?.confirmedAt || saving.value) return;
   saving.value = true;
-  try { await saveCollection(activeTopic.value?.id ?? store.activeSubjectId ?? store.currentId, {}); saved.value = true; if (UI_MOCK) notebook.refresh(); uni.showToast({ title: '已保存学习记录', icon: 'none' }); }
+  try { await saveCollection(exerciseFocus.value ? `exercise:${exerciseFocus.value.exerciseId}` : activeTopic.value?.id ?? store.activeSubjectId ?? store.currentId, {}); saved.value = true; if (UI_MOCK) notebook.refresh(); uni.showToast({ title: '已收藏到题集', icon: 'none' }); }
   catch (err) { uni.showToast({ title: err instanceof Error ? err.message : '保存失败，请重试', icon: 'none' }); }
   finally { saving.value = false; }
 }
@@ -416,13 +464,13 @@ function simulate(): void {
   <view v-else class="chat-page" :style="{ height: Math.max(250, pageHeight - keyboardHeight) + 'px' }">
     <LearningHeader :title="store.title || '新建对话'" @menu="menuOpen = true" @new="newChat" />
     <PreviewNotice />
-    <view v-if="exerciseFocus" class="focus-note"><text>正在讨论 · {{ exerciseFocus.heading }}</text><view><button @tap="returnToPractice">返回练习</button><button @tap="endFocus">结束追问</button></view></view>
-    <view v-else-if="lessonFocus" class="focus-note"><text>正在讨论 · {{ lessonFocus.heading }}</text><view><button @tap="returnToLesson">返回讲解</button><button @tap="endFocus">结束追问</button></view></view>
+    <view v-if="exerciseFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(exerciseFocus.heading) }}</text><view><button @tap="returnToPractice">返回练习</button><button @tap="endFocus">结束追问</button></view></view>
+    <view v-else-if="lessonFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(lessonFocus.heading) }}</text><view><button @tap="returnToLesson">返回讲解</button><button @tap="endFocus">结束追问</button></view></view>
     <TopicNavigator v-if="topicNavigation && (!previewMeta || previewMeta.recognition === 'ready')" :root="topicNavigation" :disabled="store.generating || store.waitingJob || switchingTopic || store.editingSubject || busy" @select="selectTopic" @all="learnAll" />
     <view class="task-toolbar">
       <text class="stage">{{ previewMeta && previewMeta.recognition !== 'ready' ? '先读取图片，再核对内容' : status }}</text>
       <view class="toolbar-actions">
-        <button :disabled="!store.subject?.confirmedAt || saving" @tap="save"><LumaIcon name="star" :size="12" /><text>{{ isSaved ? '已保存' : isKnowledge ? '保存记录' : '保存错题' }}</text></button>
+        <CollectionAction v-if="exerciseFocus" :subject-id="store.activeSubjectId ?? ''" :collection-key="`exercise:${exerciseFocus.exerciseId}`" /><button v-else :disabled="!store.subject?.confirmedAt || saving" @tap="save"><LumaIcon name="star" :size="12" /><text>{{ isSaved ? '已保存' : isKnowledge ? '保存记录' : '收藏这道题' }}</text></button>
       </view>
     </view>
     <view v-if="store.archivedAt" class="archive-notice"><LumaIcon name="archive" :size="14" /><text>这段对话已归档，继续提问会恢复到最近学习。</text></view>
@@ -461,6 +509,13 @@ function simulate(): void {
         <view v-if="!store.messages.length && !store.subject && !previewMeta && !store.recognition" class="empty"><text class="empty-symbol">✳</text><text>从你卡住的那一步，开始。</text><text class="empty-caption">写下题目或知识点，我陪你一起想。</text></view>
         <view v-for="msg in store.messages" :key="msg.id" :id="`msg-${msg.id}`">
           <MessageBubble :role="msg.role" :text="msg.text" :reasoning-summary="msg.reasoningSummary" :reply="msg.reply" :diagrams="msg.diagrams" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
+          <view v-if="msg.practiceClosureOffer && !msg.incomplete && !store.messages.some(message => message.practiceWrapUp?.attemptId === msg.practiceClosureOffer?.attemptId)" class="practice-closure-actions">
+            <button :disabled="!ready" @tap="confirmPracticeEnd(msg.practiceClosureOffer.attemptId)">结束本轮</button>
+            <button :disabled="!ready" @tap="continuePracticeDiscussion">继续讨论</button>
+          </view>
+          <view v-if="msg.collectionOffer && !msg.incomplete" class="collection-invitation"><text>{{ msg.collectionOffer.reason }}</text><CollectionAction :subject-id="store.activeSubjectId ?? ''" :collection-key="msg.collectionOffer.key" /></view>
+          <view v-if="msg.collectionConfirmation && !msg.incomplete" class="collection-invitation"><text>要收藏的题目</text><StudyText :text="msg.collectionConfirmation.question" /><CollectionAction :subject-id="store.activeSubjectId ?? ''" :collection-key="msg.collectionConfirmation.key" label="确认收藏" /></view>
+          <view v-for="offer in !msg.incomplete ? msg.collectionOffers ?? [] : []" :key="offer.key" class="collection-invitation"><text v-if="offer.reason">{{ offer.reason }}</text><StudyText v-if="offer.question" :text="offer.question" /><CollectionAction :subject-id="store.activeSubjectId ?? ''" :collection-key="offer.key" :label="offer.label" /></view>
           <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id"
             :has-task="store.materialTasks.some(t => t.type === 'summary_card' && t.runId === msg.completion?.runId)"
             :disabled="msg.completion.subjectRevisionId !== store.subject?.id || latestNoteOffers[msg.completion.nodeId] !== msg.completion.id || store.learningRoute?.nodes.find(n => n.id === msg.completion?.nodeId)?.status !== 'checked'"
@@ -564,4 +619,10 @@ function simulate(): void {
 .recognition-state button { min-height:88rpx; color:#8b9e7c; font-size:24rpx; }
 .next-topic { display:flex; justify-content:space-between; gap:16rpx; align-items:center; margin-top:36rpx; border-top:1rpx solid #e0e6d8; color:#a1aa94; font-size:19rpx; }
 .next-topic button { display:flex; align-items:center; gap:10rpx; min-height:96rpx; color:#718a60; font-size:23rpx; flex-shrink:0; }
+</style>
+
+<style scoped>
+.practice-closure-actions { display:flex; gap:24rpx; margin:16rpx 0; }
+.practice-closure-actions button { min-height:80rpx; padding:12rpx 24rpx; color:#546f48; background:#edf1e7; border-radius:18rpx; font-size:25rpx; }
+.collection-invitation { margin:16rpx 0; padding:18rpx 0; color:#8d9a80; font-size:23rpx; line-height:1.8; }
 </style>

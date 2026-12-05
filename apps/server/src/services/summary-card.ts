@@ -167,7 +167,8 @@ export async function queueRequestedSummary(tx: Prisma.TransactionClient, input:
   const learningHistory = completion.evaluationIds ? await tx.learningCheckEvaluation.findMany({ where: { id: { in: completion.evaluationIds }, check: { nodeId: node.id } },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, checkId: true, evaluation: true, answerSnapshot: true, supportLevel: true, criteriaResults: true } }) : [];
   const source = SummarySource.parse({ revisionId: revision.id, subjectText: (revision.content as { text?: string }).text ?? '', messages });
-  const evidence = { routeId: route.id, nodeId: node.id, objective: node.objective, checkId: evaluation.checkId,
+  const evidence = { routeId: route.id, nodeId: node.id, objective: node.objective,
+    knowledgeScope: { objective: node.objective, criteria: node.passCriteria }, checkId: evaluation.checkId,
     evaluationId: evaluation.id, attemptMessageId: evaluation.attemptMessageId, answerSnapshot: evaluation.answerSnapshot,
     supportLevel: evaluation.supportLevel, criteria: evaluation.check.criteria, criteriaResults: evaluation.criteriaResults, learningHistory };
   const sourceHash = createHash('sha256').update(JSON.stringify({ source, evidence })).digest('hex');

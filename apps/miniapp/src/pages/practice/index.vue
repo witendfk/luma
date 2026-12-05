@@ -8,25 +8,30 @@ import AnswerTranscriptSheet from '@/components/AnswerTranscriptSheet.vue';
 import CollectionAction from '@/components/CollectionAction.vue';
 import { previewRemoteAttachments } from '@/api/uploads';
 import { usePracticeStore } from '@/stores/practice';
-import type { SelfEval, PracticeRedoMode } from '@luma/shared';
+import type { PracticeRedoMode } from '@luma/shared';
 
 const study = usePracticeStore();
 const pageHeight = uni.getSystemInfoSync().windowHeight;
 const keyboard = ref(0), scrollTop = ref(0), reviewTarget = ref(''), fullReview = ref(false);
 const transcriptOpen = ref(false), applyingTranscript = ref(false);
 const answerEditing = ref(false), historyOpen = ref(false);
-const roundStatus = (stage: string) => ({ doing: '作答中', review: '待自评', summary: '已完成', intro: '未开始' }[stage] ?? '练习');
+const roundStatus = (stage: string) => ({ doing: '作答中', review: '待讨论', summary: '已完成', intro: '未开始' }[stage] ?? '练习');
 const roundDate = (value: string) => { const date = new Date(value); return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; };
 async function showHistory(): Promise<void> { await run(async () => { await study.refreshHistory(); historyOpen.value = true; }); }
 async function switchRound(id: string): Promise<void> { await run(async () => { await study.switchAttempt(id); historyOpen.value = false; fullReview.value = false; answerEditing.value = false; transcriptOpen.value = false; keyboard.value = 0; goTop(); }); }
 function redo(mode: PracticeRedoMode): void {
-  uni.showModal({ title: mode === 'all' ? '全部重做' : '重做需巩固题', content: '将开始新一轮空白作答，原轮次的作答、照片和自评会完整保留，可在历史轮次中查看。', confirmText: '开始重做', confirmColor: '#4f6652', success: (res) => { if (res.confirm) void run(async () => { await study.redo(mode); fullReview.value = false; answerEditing.value = false; goTop(); }); } });
+  uni.showModal({ title: mode === 'all' ? '全部重做' : '重做需巩固题', content: '将开始新一轮空白作答，原轮次的作答、照片和讨论记录会完整保留，可在历史轮次中查看。', confirmText: '开始重做', confirmColor: '#4f6652', success: (res) => { if (res.confirm) void run(async () => { await study.redo(mode); fullReview.value = false; answerEditing.value = false; goTop(); }); } });
+}
+function finishRound(): void {
+  uni.showModal({ title: '先结束这轮练习？', content: '作答和讨论都会保留，尚未完成的题目以后可以继续练。', confirmText: '结束本轮', cancelText: '继续作答', success: res => {
+    if (res.confirm) void run(async () => { await study.complete(); goTop(); });
+  } });
 }
 let artifactId = '', attemptId: string | undefined, loaded = false;
 const draft = computed({ get: () => study.current?.myAnswer?.textDraft ?? '', set: (text: string) => study.edit({ textDraft: text }) });
 const difficultyLabel = (value: string) => ({ basic: '基础理解', variant: '同类变式', transfer: '综合应用', review: '复测' }[value] ?? '对点练习');
-const ratings: Array<{ value: SelfEval; label: string }> = [{ value: 'independent', label: '独立做对' }, { value: 'partial', label: '部分会' }, { value: 'stuck', label: '还不会' }];
-onLoad(async (query) => { artifactId = query?.artifactId ?? ''; attemptId = query?.attemptId; await load(); loaded = true; });
+const feedbackLabel = (ex: any) => ex.myAnswer?.assessment?.status === 'pending' ? '等待讨论' : ({ correct: '本题已完成', partial: '还有一步待理解', incorrect: '继续检查思路', unclear: '待补充说明' }[ex.myAnswer?.assessment?.verdict as string] ?? (ex.myAnswer?.selfEval ? '历史自评记录' : '尚未讨论'));
+onLoad(async (query) => { artifactId = query?.artifactId ?? ''; attemptId = query?.attemptId; await load(); if (!study.attempt && study.material) await study.start(); loaded = true; });
 onShow(() => { if (loaded) void run(() => study.resume()); });
 onHide(() => { keyboard.value = 0; void study.flush().catch(() => { /* 本机草稿保留，同步状态可重试。 */ }); });
 onUnload(() => { void study.flush().catch(() => {}); });
@@ -36,6 +41,10 @@ function goTop(): void { scrollTop.value = scrollTop.value === 0 ? 1 : 0; }
 async function back(): Promise<void> {
   if (study.busy) return;
   try { await study.flush(); } catch { uni.showToast({ title: '草稿未同步，请先重试保存', icon: 'none' }); return; }
+  if (study.material && study.attempt?.stage === 'summary' && (study.attempt.flowVersion ?? 1) >= 2 && !study.isHistorical) {
+    uni.redirectTo({ url: `/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}&wrapUpAttemptId=${encodeURIComponent(study.attempt.id)}` });
+    return;
+  }
   if (getCurrentPages().length > 1) uni.navigateBack(); else if (study.material) uni.redirectTo({ url: `/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}` }); else uni.switchTab({ url: '/pages/home/index' });
 }
 async function jump(index: number): Promise<void> { transcriptOpen.value = false; await run(async () => { await study.jump(index); answerEditing.value = false; keyboard.value = 0; goTop(); }); }
@@ -46,25 +55,21 @@ async function applyTranscript(text: string, mode: 'append' | 'replace'): Promis
   catch (err) { uni.showToast({ title: err instanceof Error ? err.message : '保存未完成，转写仍保留', icon: 'none' }); }
   finally { applyingTranscript.value = false; }
 }
-function submit(): void {
-  const send = () => void run(async () => { await study.submit(); goTop(); });
-  if (study.answered < study.exercises.length) uni.showModal({ title: '还有未作答的题', content: '可以回去补充，也可以按未完成提交，接下来对照解析自评。', confirmText: '仍然提交', cancelText: '继续作答', confirmColor: '#4f6652', success: (res) => { if (res.confirm) send(); } });
-  else send();
+async function submit(): Promise<void> {
+  await run(async () => {
+    const result = await study.submitQuestion();
+    await ask(study.current!.id, false, result.requestId);
+  });
 }
-function finish(): void {
-  const missing = study.attempt?.exercises.find((ex) => !ex.myAnswer?.selfEval);
-  if (missing) { reviewTarget.value = ''; setTimeout(() => { reviewTarget.value = `review-${missing.id}`; }, 0); uni.showToast({ title: '请为每一道题选择自评结果', icon: 'none' }); return; }
-  void run(async () => { await study.complete(); goTop(); });
-}
-async function ask(id: string, hint = false): Promise<void> {
+async function ask(id: string, hint = false, submissionRequestId?: string): Promise<void> {
   await run(async () => {
     await study.flush();
     if (study.pendingPhotos.length) throw new Error('请先上传或移除本题待上传照片，再追问');
     const doc = study.material, attempt = study.attempt;
     if (!doc || !attempt) return;
     await study.jump(attempt.exercises.findIndex((ex) => ex.id === id));
-    const question = hint ? '这道题我没思路，请给我一点方向提示。' : study.stage === 'doing' ? '这道题我卡住了，请结合我的作答引导我检查。' : '这道题的解析我还没理解，请结合我的作答讲讲。';
-    uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(doc.conversationId)}&topic=${encodeURIComponent(doc.subjectId)}&artifactId=${encodeURIComponent(doc.id)}&artifactVersion=${doc.version}&attemptId=${encodeURIComponent(attempt.id)}&exerciseId=${encodeURIComponent(id)}&question=${encodeURIComponent(question)}` });
+    const question = submissionRequestId ? '这是我的作答，请帮我看看思路。' : hint ? '这道题我没思路，请给我一点方向提示。' : study.stage === 'doing' ? '这道题我卡住了，请结合我的作答引导我检查。' : '这道题的解析我还没理解，请结合我的作答讲讲。';
+    uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(doc.conversationId)}&topic=${encodeURIComponent(doc.subjectId)}&artifactId=${encodeURIComponent(doc.id)}&artifactVersion=${doc.version}&attemptId=${encodeURIComponent(attempt.id)}&exerciseId=${encodeURIComponent(id)}&question=${encodeURIComponent(question)}${submissionRequestId ? `&practiceSubmission=1&submissionRequestId=${encodeURIComponent(submissionRequestId)}` : ''}` });
   });
 }
 </script>
@@ -75,13 +80,13 @@ async function ask(id: string, hint = false): Promise<void> {
     <view v-if="study.loading" class="unavailable"><text>正在打开练习…</text></view>
     <view v-else-if="study.error" class="unavailable"><text>{{ study.error }}</text><button @tap="load">重新加载</button></view>
     <template v-else-if="study.material">
-      <CollectionAction :subject-id="study.material.subjectId" />
+      <CollectionAction :subject-id="study.material.subjectId" :collection-key="study.current ? `exercise:${study.current.id}` : undefined" />
       <view v-if="study.attempt" class="round-tools"><text>第 {{ study.roundNumber }} 轮 · {{ study.isHistorical ? '历史记录 · 只读' : roundStatus(study.stage) }}</text><button :disabled="study.busy" @tap="showHistory">历史轮次 · {{ study.history.length }}</button></view>
       <view v-if="study.saveError" class="save-warning"><text>{{ study.saveError }}</text><button v-if="study.hasConflict" @tap="study.recoverDraft()">恢复本机草稿</button><button v-else @tap="run(() => study.flush())">重试同步</button></view>
       <scroll-view class="content-scroll" scroll-y :scroll-top="scrollTop" :scroll-into-view="reviewTarget">
         <view class="sheet">
           <template v-if="study.stage === 'intro'">
-            <text class="eyebrow">PRACTICE</text><text class="page-title">试着自己走一遍。</text><text class="intro">{{ study.exercises.length }} 道同知识点练习，先独立尝试，再对照解析自评。</text>
+            <text class="eyebrow">PRACTICE</text><text class="page-title">试着自己走一遍。</text><text class="intro">{{ study.exercises.length }} 道同知识点练习，先写下尝试，遇到卡点随时回到对话。</text>
             <view class="route"><text class="route-active">独立尝试</text><text>对照解析</text><text>回顾巩固</text></view>
             <view v-for="(exercise, i) in study.exercises" :key="exercise.id" class="task-row"><text class="number">{{ String(i + 1).padStart(2, '0') }}</text><view><text class="task-title">{{ exercise.topic }}</text><text class="muted">{{ difficultyLabel(exercise.difficulty) }}</text></view></view>
             <text class="footnote">作答会自动保存，暂时不会也可以先记下来。</text>
@@ -101,42 +106,39 @@ async function ask(id: string, hint = false): Promise<void> {
               <button v-if="study.current.myAnswer?.photoIds.length && !study.pendingPhotos.length" class="photo-add" :disabled="study.busy || study.saving || !!study.dirty.length" @tap="transcriptOpen = true">提取作答文字<LumaIcon name="arrow-diagonal" :size="12" /></button>
               <template v-if="study.pendingPhotos.length"><AttachmentStrip :images="study.pendingPhotos" :readonly="study.busy" :replaceable="false" @remove="study.removePendingPhoto" /><text class="pending-note">{{ study.busy ? '正在上传照片，请稍候…' : '照片尚未同步，可重新上传或移除；切题后仍会保留。' }}</text><button v-if="!study.busy" class="photo-add" @tap="run(() => study.addPhotos(true))">重新上传照片</button></template>
             </view>
-            <view class="answer-tools"><button :disabled="study.busy" @tap="ask(study.current!.id, true)">给我一点提示</button><button :disabled="study.busy" class="ask-link" @tap="ask(study.current!.id)">围绕这题追问<LumaIcon name="arrow-diagonal" :size="12" /></button></view>
+            <text v-if="study.current.myAnswer?.assessment" class="help-note">{{ feedbackLabel(study.current) }}</text>
+            <view v-if="study.current.myAnswer?.assessment?.answerText && study.current.myAnswer.assessment.answerText !== draft" class="my-answer"><text class="small-label">对话中补充的作答</text><StudyText :text="study.current.myAnswer.assessment.answerText" /></view>
+            <StudyText v-if="study.current.myAnswer?.assessment?.feedback" :text="study.current.myAnswer.assessment.feedback" />
+            <text v-if="study.current.myAnswer?.assessment?.assistance && study.current.myAnswer.assessment.assistance !== 'none'" class="help-note">{{ study.current.myAnswer.assessment.verdict === 'correct' ? '在提示帮助下完成' : '已获得提示，可继续尝试' }}</text>
+            <view class="answer-tools"><button :disabled="study.busy" @tap="ask(study.current!.id, true)">给我一点提示</button><button :disabled="study.busy" class="ask-link" @tap="ask(study.current!.id)">聊聊这道题<LumaIcon name="arrow-diagonal" :size="12" /></button></view>
             <button class="unknown" :disabled="study.busy" :class="{ marked: study.current.myAnswer?.markedUnknown }" @tap="study.edit({ markedUnknown: !study.current?.myAnswer?.markedUnknown })"><text class="check">{{ study.current.myAnswer?.markedUnknown ? '✓' : '' }}</text><text>这题暂时不会，先记下来</text></button>
+            <button class="unknown" :disabled="study.busy" @tap="finishRound">先结束这轮练习</button>
           </template>
-          <template v-else-if="study.stage === 'review' || fullReview">
-            <text class="eyebrow">{{ fullReview ? 'MY PRACTICE' : 'SELF REVIEW' }}</text><text class="page-title">对照过程，再判断。</text><text class="intro">{{ fullReview ? '本轮已完成，作答和自评只读保留。' : '参考解析已经展开，请按自己的实际过程自评。' }}</text>
-            <view v-for="(exercise, i) in study.attempt?.exercises" :id="`review-${exercise.id}`" :key="exercise.id" class="review-section">
-              <text class="task-title">{{ String(i + 1).padStart(2, '0') }} · {{ exercise.topic }}</text><view class="review-stem"><StudyText :text="exercise.stem" /></view>
-              <view class="my-answer"><text class="small-label">我的作答</text><StudyText :text="exercise.myAnswer?.textDraft || (exercise.myAnswer?.photoIds.length ? '已添加作答照片' : exercise.myAnswer?.markedUnknown ? '暂时不会，待讲解' : '未填写作答')" /><button v-if="exercise.myAnswer?.photoIds.length" class="photo-add" @tap="previewRemoteAttachments(exercise.myAnswer.photoIds)"><LumaIcon name="photo" :size="14" />查看 {{ exercise.myAnswer.photoIds.length }} 张作答照片</button></view>
-              <view v-if="exercise.purpose" class="purpose"><StudyText :text="exercise.purpose" /></view><view class="reference"><text class="small-label">参考答案与解析</text><StudyText :text="exercise.answer ?? ''" /><StudyText :text="exercise.analysis ?? ''" /></view>
-              <text v-if="exercise.myAnswer?.hintsUsed || exercise.myAnswer?.solutionViewedAt" class="help-note">本题曾请求{{ exercise.myAnswer?.solutionViewedAt ? '解析' : '提示' }}，请结合实际过程自评。</text>
-              <view class="rating-row"><button v-for="rating in ratings" :key="rating.value" :disabled="study.busy || study.isHistorical || study.stage === 'summary'" :class="{ selected: exercise.myAnswer?.selfEval === rating.value }" @tap="study.rate(exercise.id, rating.value)"><text class="rating-dot">{{ exercise.myAnswer?.selfEval === rating.value ? '●' : '○' }}</text>{{ rating.label }}</button></view>
-              <button class="ask-link" :disabled="study.busy" @tap="ask(exercise.id)">没看懂解析？围绕这题问问<LumaIcon name="arrow-diagonal" :size="12" /></button>
+          <template v-else>
+            <text class="eyebrow">MY PRACTICE</text><text class="page-title">留下尝试，接着想明白。</text>
+            <text class="intro">{{ study.stage === 'summary' ? '这轮作答已保存，可以回看讨论或再做一次。' : '已有作答保留在这里，接回对话继续讨论。' }}</text>
+            <view v-for="(exercise, i) in study.attempt?.exercises" :key="exercise.id" class="review-section">
+              <text class="task-title">{{ i + 1 }} · {{ exercise.topic }}</text><StudyText :text="exercise.stem" />
+              <view class="my-answer"><text class="small-label">我的作答</text><StudyText :text="exercise.myAnswer?.textDraft || (exercise.myAnswer?.photoIds.length ? '已添加作答照片' : '暂未作答')" /><button v-if="exercise.myAnswer?.photoIds.length" class="photo-add" @tap="previewRemoteAttachments(exercise.myAnswer.photoIds)">查看作答照片</button></view>
+              <view v-if="exercise.myAnswer?.assessment?.answerText && exercise.myAnswer.assessment.answerText !== exercise.myAnswer.textDraft" class="my-answer"><text class="small-label">对话中补充的作答</text><StudyText :text="exercise.myAnswer.assessment.answerText" /></view>
+              <text class="help-note">{{ feedbackLabel(exercise) }}</text>
+              <StudyText v-if="exercise.myAnswer?.assessment?.feedback" :text="exercise.myAnswer.assessment.feedback" />
+              <button v-if="!study.isHistorical && study.stage === 'review'" class="ask-link" @tap="run(async () => { await study.jump(i); await submit(); })">提交这份作答，继续讨论</button>
+              <button class="ask-link" @tap="ask(exercise.id)">继续讨论这道题<LumaIcon name="arrow-diagonal" :size="12" /></button>
             </view>
-          </template>
-          <template v-else-if="study.stage === 'summary'">
-            <text class="eyebrow">REFLECTION</text><text class="page-title">这一次，哪里更清楚了？</text>
-            <view class="result"><text>{{ study.independent }}</text><text class="result-total"> / {{ study.exercises.length }} 题独立做对</text></view><text class="self-label">根据你的自评记录</text>
-            <view v-for="(exercise, i) in study.attempt?.exercises" :key="exercise.id" class="result-row"><text>{{ String(i + 1).padStart(2, '0') }} · {{ exercise.topic }}</text><text class="result-status">{{ ratings.find((r) => r.value === exercise.myAnswer?.selfEval)?.label }}</text></view>
-            <view class="hint"><text class="hint-label">下一步建议</text><text>{{ study.needsPractice.length ? '先回顾还没理解的步骤，再试着独立推一遍。' : '本轮完成了，可以回到对话继续探索。' }}</text></view>
-            <text v-if="study.usedHelp" class="help-note">本轮有借助提示或解析的记录，已保留在对应题目中。</text>
-            <view class="result-links"><button @tap="fullReview = true; goTop()">查看本轮完整作答</button><button v-if="study.needsPractice.length" @tap="ask(study.needsPractice[0]!.id)">追问不会的题<LumaIcon name="arrow-diagonal" :size="12" /></button></view>
-            <view v-if="!study.isHistorical" class="result-links redo-links"><button v-if="study.needsPractice.length" :disabled="study.busy" @tap="redo('needs_practice')">重做需巩固题 · {{ study.needsPractice.length }}</button><button :disabled="study.busy" @tap="redo('all')">全部重做</button></view>
-            <text class="footnote">这是本轮自评，不代表考试得分率或知识点掌握率。</text>
+            <view v-if="!study.isHistorical && study.stage === 'summary'" class="result-links"><button v-if="study.needsPractice.length" @tap="redo('needs_practice')">再练待巩固题</button><button @tap="redo('all')">再做一次</button></view>
           </template>
         </view>
       </scroll-view>
       <view class="action-dock">
         <template v-if="study.isHistorical"><text class="dock-note">历史作答 · 只读保留</text><button class="primary" :disabled="study.busy" @tap="switchRound(study.history[0]!.id)">回到当前轮次</button></template>
         <template v-else-if="study.stage === 'intro'"><text class="dock-note">先给自己一点思考时间</text><button class="primary" :disabled="study.busy" @tap="study.start()"><text>{{ study.busy ? '正在开始…' : '开始作答' }}</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
-        <template v-else-if="study.stage === 'doing'"><button v-if="study.index" class="secondary" :disabled="study.busy" @tap="jump(study.index - 1)">上一题</button><text v-else class="dock-note">作答自动保存</text><button class="primary" :disabled="study.busy" @tap="study.index < study.exercises.length - 1 ? jump(study.index + 1) : submit()"><text>{{ study.busy ? '正在保存…' : study.index < study.exercises.length - 1 ? '下一题' : '提交并自评' }}</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
-        <template v-else-if="study.stage === 'review'"><text class="dock-note">{{ study.rated }} / {{ study.exercises.length }} 题已自评</text><button class="primary" :disabled="study.busy" @tap="finish"><text>{{ study.busy ? '正在保存…' : '完成自评' }}</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
-        <template v-else-if="fullReview"><text class="dock-note">本轮记录 · 只读</text><button class="primary" @tap="fullReview = false; goTop()">返回反馈</button></template>
-        <template v-else><text class="dock-note">本轮已完成</text><button class="primary" @tap="back"><text>返回继续学习</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
+        <template v-else-if="study.stage === 'doing'"><button v-if="study.index < study.exercises.length - 1" class="secondary" :disabled="study.busy" @tap="jump(study.index + 1)">下一题</button><text v-else class="dock-note">作答自动保存</text><button class="primary" :disabled="study.busy" @tap="submit()"><text>{{ study.busy ? '正在保存…' : '提交作答，聊聊思路' }}</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
+        <template v-else-if="study.stage === 'review'"><text class="dock-note">作答已保留</text><button class="primary" @tap="ask(study.current!.id)">回到对话讨论</button></template>
+        <template v-else><text class="dock-note">本轮已完成</text><button class="primary" @tap="back"><text>回到对话</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
       </view>
     </template>
-    <view v-if="historyOpen" class="history-layer"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="history-heading"><text>练习轮次</text><button aria-label="关闭历史轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><text class="history-note">旧作答与自评完整保留，查看不会改变当前进度。</text><scroll-view class="history-list" scroll-y><button v-for="(round, i) in study.history" :key="round.id" :disabled="study.busy" @tap="switchRound(round.id)"><view><text class="history-title">第 {{ study.history.length - i }} 轮 · {{ round.exerciseCount }} 题{{ i === 0 ? ' · 当前' : '' }}</text><text class="history-date">{{ roundDate(round.createdAt) }}</text></view><text>{{ round.id === study.attempt?.id ? '正在查看' : roundStatus(round.stage) }}</text></button></scroll-view></view></view>
+    <view v-if="historyOpen" class="history-layer"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="history-heading"><text>练习轮次</text><button aria-label="关闭历史轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><text class="history-note">旧作答与讨论完整保留，查看不会改变当前进度。</text><scroll-view class="history-list" scroll-y><button v-for="(round, i) in study.history" :key="round.id" :disabled="study.busy" @tap="switchRound(round.id)"><view><text class="history-title">第 {{ study.history.length - i }} 轮 · {{ round.exerciseCount }} 题{{ i === 0 ? ' · 当前' : '' }}</text><text class="history-date">{{ roundDate(round.createdAt) }}</text></view><text>{{ round.id === study.attempt?.id ? '正在查看' : roundStatus(round.stage) }}</text></button></scroll-view></view></view>
     <AnswerTranscriptSheet v-if="study.material && study.attempt && study.current && study.stage === 'doing'" :open="transcriptOpen" :conversation-id="study.material.conversationId" :subject-revision-id="study.material.subjectRevisionId" :attempt-id="study.attempt.id" :exercise-id="study.current.id" :photo-ids="study.current.myAnswer?.photoIds ?? []" :existing-text="draft" :applying="applyingTranscript" @close="transcriptOpen = false" @apply="applyTranscript" />
   </view>
 </template>

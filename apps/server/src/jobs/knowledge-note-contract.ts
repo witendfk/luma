@@ -1,69 +1,46 @@
 import { z } from 'zod';
 import { TeachingGraphic } from '@luma/shared';
 
-const Color = z.enum(['ink', 'green', 'amber', 'muted', 'paper', 'sage', 'sand']);
-const Coord = z.number().finite().min(0).max(2000);
-// Homogeneous array schema is supported by OpenAI-compatible tool endpoints;
-// tuple schemas emit an items array that some providers reject before generation.
-const Point = z.array(Coord).length(2).transform((value): [number, number] => [value[0]!, value[1]!]);
-const Box = { x: Coord, y: Coord, w: z.number().min(20).max(1600), h: z.number().min(20).max(2000) };
-const Text = z.object({ kind: z.literal('text'), ...Box, text: z.string().trim().min(1).max(180),
-  size: z.number().int().min(24).max(48).default(28), color: Color.default('ink'), bold: z.boolean().default(false) }).strict();
-const Formula = z.object({ kind: z.literal('formula'), ...Box, latex: z.string().trim().min(1).max(260) }).strict();
-const Shape = z.object({ kind: z.literal('shape'), ...Box,
-  w: z.number().min(8).max(1600), h: z.number().min(8).max(2000), shape: z.enum(['rect', 'ellipse']),
-  color: Color.default('green'), fill: Color.default('paper'), dashed: z.boolean().default(false) }).strict();
-const Stroke = z.object({ kind: z.literal('stroke'), points: z.array(Point).min(2).max(32),
-  color: Color.default('ink'), arrow: z.boolean().default(false), dashed: z.boolean().default(false) }).strict();
-const Icon = z.object({ kind: z.literal('icon'), ...Box, name: z.enum(['station', 'flag', 'lightbulb', 'warning', 'pencil', 'eye', 'book', 'student', 'steps']), color: Color.default('green') }).strict();
-const Graphic = z.object({ kind: z.literal('graphic'), ...Box, graphic: TeachingGraphic.innerType().options[0] }).strict();
-export const NoteElement = z.discriminatedUnion('kind', [Text, Formula, Shape, Stroke, Icon, Graphic]);
-export type NoteElement = z.infer<typeof NoteElement>;
-/** Some compatible providers put the concrete shape in both tags. Preserve geometry; reject conflicting tags normally. */
-export function normalizeNoteCandidate(raw: unknown): unknown {
-  if (!raw || typeof raw !== 'object' || !Array.isArray((raw as any).panels)) return raw;
-  return { ...raw, panels: (raw as any).panels.map((panel: any) => !Array.isArray(panel?.elements) ? panel : ({ ...panel,
-    elements: panel.elements.map((element: any) => element && ['rect', 'ellipse'].includes(element.kind)
-      && element.shape === element.kind ? { ...element, kind: 'shape' } : element),
-  })) };
-}
-export const KnowledgeNote = z.object({
-  version: z.literal(1), width: z.number().int().min(1200).max(1600), height: z.number().int().min(1000).max(2000),
-  title: z.string().trim().min(1).max(26), takeaway: z.string().trim().min(1).max(68),
-  panels: z.array(z.object({ id: z.string().regex(/^[a-z][a-z0-9_-]{0,24}$/), ...Box,
-    title: z.string().trim().min(1).max(18), meaning: z.string().trim().min(4).max(240),
-    frame: z.enum(['open', 'green', 'amber']).default('open'),
-    elements: z.array(NoteElement).min(3).max(42),
-  }).strict()).min(2).max(4),
-  pitfall: z.string().trim().min(1).max(64),
-}).strict().superRefine((note, ctx) => {
-  const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
-  if (new Set(note.panels.map((p) => p.id)).size !== note.panels.length) issue('分区id必须唯一');
-  let count = 0;
-  for (const [i, panel] of note.panels.entries()) {
-    if (panel.x < 40 || panel.y < 230 || panel.x + panel.w > note.width - 40 || panel.y + panel.h > note.height - 125) issue(`${panel.id}分区越出正文范围：左右留40、顶部230、底部125`);
-    if (panel.w < 280 || panel.h < 220) issue(`${panel.id}分区过小`);
-    for (const previous of note.panels.slice(0, i)) if (panel.x < previous.x + previous.w + 16 && panel.x + panel.w + 16 > previous.x && panel.y < previous.y + previous.h + 16 && panel.y + panel.h + 16 > previous.y) issue(`${panel.id}分区与${previous.id}重叠或间距小于16`);
-    const drawing = panel.elements.filter((e) => ['shape', 'stroke', 'icon', 'graphic'].includes(e.kind));
-    if (drawing.length < 2 && !drawing.some((e) => e.kind === 'graphic')) issue(`${panel.id}必须有承担知识表达的图形关系，不能只有文字/公式`);
-    for (const e of panel.elements) {
-      if (e.kind === 'stroke') {
-        if (e.points.some(([x, y]) => x < 20 || y < 65 || x > panel.w - 20 || y > panel.h - 20)) issue(`${panel.id}线条超出分区内安全范围`);
-      } else if (e.x < 20 || e.y < 65 || e.x + e.w > panel.w - 20 || e.y + e.h > panel.h - 20) issue(`${panel.id}元素越出分区：元素局部坐标x>=20,y>=65，距右下至少20`);
-      if (e.kind === 'text' && /[\\$]|<\/?[a-z][^>]*>/i.test(e.text)) issue('text只使用纯文字/Unicode；LaTeX放formula元素，不输出HTML');
+const prose = z.string().trim().min(1).max(6000);
+// Compatible endpoints reject tuple items arrays. Keep the same graph data
+// with homogeneous pairs at the wire boundary; renderer validates semantics.
+const graphicOptions = TeachingGraphic.innerType().options;
+const wireGraphic = z.union([
+  graphicOptions[0], graphicOptions[1],
+  graphicOptions[2].omit({ edges: true }).extend({ edges: z.array(z.array(z.number().int().min(0).max(7)).length(2)).min(1).max(16) }),
+  graphicOptions[3], graphicOptions[4],
+]).transform(value => TeachingGraphic.parse(value));
+export const NoteElement = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), text: prose, emphasis: z.enum(['normal', 'key', 'caution']).default('normal') }).strict(),
+  z.object({ kind: z.literal('formula'), latex: prose }).strict(),
+  z.object({ kind: z.literal('graphic'), graphic: wireGraphic }).strict(),
+  z.object({ kind: z.literal('relationship'), direction: z.enum(['across', 'down']).default('across'),
+    nodes: z.array(prose).min(2).max(8), links: z.array(z.object({ from: z.number().int().min(0), to: z.number().int().min(0), label: z.string().max(500).optional() }).strict()).max(16),
+  }).strict(),
+]);
+export const KnowledgeNoteDraft = z.object({
+  version: z.literal(2), title: prose, takeaway: prose, pitfall: prose,
+  panels: z.array(z.object({ id: z.string().min(1).max(80), title: prose, meaning: prose,
+    span: z.enum(['full', 'half']).default('full'), frame: z.enum(['open', 'green', 'amber']).default('open'),
+    elements: z.array(NoteElement).min(1).max(32),
+  }).strict()).min(1).max(12),
+}).strict();
+export const KnowledgeNote = KnowledgeNoteDraft.superRefine((note, ctx) => {
+  if (new Set(note.panels.map(p => p.id)).size !== note.panels.length) ctx.addIssue({ code: 'custom', message: '分格id须唯一' });
+  note.panels.forEach((panel, p) => panel.elements.forEach((element, e) => {
+    if (element.kind === 'relationship' && element.links.some(link => link.from >= element.nodes.length || link.to >= element.nodes.length || link.from === link.to)) {
+      ctx.addIssue({ code: 'custom', path: ['panels', p, 'elements', e], message: '关系连线必须引用不同的已有节点' });
     }
-    count += panel.elements.length;
-  }
-  if (count > 110) issue('整张手记最多110个元素，优先精炼而非堆叠');
+  }));
 });
 export type KnowledgeNote = z.infer<typeof KnowledgeNote>;
-
-export const KNOWLEDGE_NOTE_PROMPT = `你是知识可视化设计师。围绕来源中实际学懂的知识点组织一张可阅读的视觉手记，用图形、关系、公式与必要注释解释原理，不把教学原文截图或通用装饰当作图解。
-根据知识关系决定构图、分区用途、大小和阅读顺序，不套固定栏目、坐标模板或无关公式。视觉风格沿用米白底、墨绿线稿和赭黄强调；每区图形应承担解释作用，颜色不能是唯一线索。
-只使用来源支持的关系，不添加原题答案、未教内容或掌握率。错误示意须明确标为误区；变量、条件与图文一致。
-通过submitKnowledgeNote提交符合工具schema的完整JSON。画布与分区数量遵守schema；主标题、takeaway和页脚由程序绘制，不在elements重复。
-布局约束：分区左右距画布至少40、顶部至少230、底部至少125，分区间隔至少16；元素使用分区相对坐标，x至少20、y至少65，右下距分区边至少20。每区至少3个元素，包含至少2项实际图形；一个graphic可以独立承担图形表达。全图不超过110元素。
-text采用24至48字号，尺寸应容纳实际文字，预留换行与行距，不依赖缩字或裁字。formula只填来源中的实际LaTeX公式，并留足排版尺寸。shape、stroke、icon用于确有意义的对象和关系，不填随机图标。
-kind只能填写text、formula、shape、stroke、icon、graphic；具体矩形/椭圆填shape字段，不把rect或ellipse当作kind。含数值的数轴必须统一尺度，刻度与区间、端点位置一致，不能随意摆放数值标签；比较关系的每条连线必须准确连接被比较的两个量，不让图示暗示错误关系。若不能可靠画出数轴，改用无尺度的成对关系示意，并明确是配对示意。
-精确二次函数图使用graphic语义图元并给出实际系数、区间与视窗，由程序绘制曲线、坐标轴与端点；不以自由折线冒充曲线。graphic保持640:470比例且至少640宽。未支持的曲线改用准确的关系示意；示意位置不能暗示不存在的数量关系，开闭端点遵守来源。
-提交前检查科学关系、来源一致性、可读性和边界。`;
+export type NoteElement = z.infer<typeof NoteElement>;
+export const normalizeNoteCandidate = (raw: unknown): unknown => raw;
+export const KNOWLEDGE_NOTE_PROMPT = `你是知识可视化设计师。围绕来源中实际学懂的知识点生成一张分格视觉手记。内容、分格数量、每格主题、图文顺序及关系均由你根据知识决定，不套固定栏目、例题或回答。
+先识别题目与多轮学习共同指向的知识主题，围绕该主题制作知识卡片；节点objective中的“会求/会解/会计算”是考察表述，不是卡片目录。卡片标题使用知识主题，正文讲清本次实际涉及的概念、性质、条件和相互联系。只总结有来源的知识，不把主题扩写成未学内容的百科全书。生成完成的一张知识卡，不在输出中反复自我修改或讨论制作方案。
+手记是知识点的汇总与理解，不是某道题的答案、解题步骤复述或学生表现报告。先从来源抽象出概念、成立条件、知识之间的联系与为什么成立，再按该知识本身组织分格。哪种内容值得出现由你判断，不机械套固定章节；不要用“第1步代入、第2步计算、第3步得答案”的解题流程撑起整张手记。
+具体题目与数值只是理解证据，需要时用简短例证说明概念，不能逐题复盘或把验证题答案铺成主体。困难和纠正应提炼为可迁移的辨析，不复述聊天，不写“你已掌握/建议卷面写完整”一类评价。标题概括知识本身，而非这道题如何解。
+审美沿用米白底、墨绿线稿、赭黄强调、清晰分格、舒适留白与统一标题层级。通过span选择整行或半行分格；相邻半行格并列，其他按阅读顺序排列。
+只提交内容与语义结构，不填写坐标、画布高度、文字框宽高或字号。程序按真实内容自动排版，不需要估计文字占多少像素。长解释自然换行，公式独立排版；不为塞进格子截断内容或缩字。
+text解释知识，emphasis标记普通、重点或提醒。所有元素中的行内数学用$...$包住的LaTeX，独立推导用formula的裸LaTeX，不用普通斜杠文本冒充公式。relationship用你生成的节点与有明确含义的连线呈现概念联系，避免只是把计算步骤换成方框；程序布置节点。graphic只用于真实支持的数学图形。每个分格选择实际需要的元素，不凑图或机械装饰。
+保留来源的变量、条件与数学含义，不新增未讲内容、未授权原题答案、虚构掌握率。误区须明确区分，讲过与独立掌握分清。只通过submitKnowledgeNote提交完整JSON。`;

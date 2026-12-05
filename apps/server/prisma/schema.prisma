@@ -327,6 +327,7 @@ model PracticeAttempt {
   /// 本轮所选题目（全部或需巩固题）
   exerciseIds       Json
   stage             PracticeStage @default(intro)
+  flowVersion       Int           @default(2)
   currentExerciseId String?
   redoOfAttemptId   String?
   redoRequestId     String?
@@ -356,6 +357,7 @@ model PracticeAnswer {
   hintsUsed        Int       @default(0)
   solutionViewedAt DateTime?
   selfEval         SelfEval?
+  assessment       Json?
   /// 草稿递增版本：服务端拒绝旧草稿覆盖新草稿（设计文档 §10）
   draftVersion     Int       @default(0)
   createdAt        DateTime  @default(now())
@@ -373,6 +375,8 @@ model CollectionEntry {
   userId         String
   conversationId String
   subjectId      String
+  collectionKey  String       @default(cuid())
+  source         Json?
   subject        LearningSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
   removedAt      DateTime?
   note           String?
@@ -383,7 +387,7 @@ model CollectionEntry {
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, subjectId])
+  @@unique([userId, collectionKey])
   @@index([userId, reviewStatus])
 }
 

@@ -11,7 +11,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const currentId = ref<string | null>(null);
   const title = ref('');
   const archivedAt = ref<string | null>(null);
-  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reasoningSummary?: string; reply?: TeachingReply; diagrams?: import('@luma/shared').Diagram[]; runId?: string | null; incomplete?: boolean; completion?: import('@luma/shared').LearningCompletedEvent; learningRecord?: { status: 'pending' | 'saved'; retryable: boolean } }>>([]);
+  const messages = ref<Array<{ id: string; role: 'user' | 'assistant'; text: string; reasoningSummary?: string; reply?: TeachingReply; diagrams?: import('@luma/shared').Diagram[]; runId?: string | null; incomplete?: boolean; collectionOffer?: { key: string; reason: string }; collectionConfirmation?: { key: string; question: string }; collectionOffers?: Array<{ key: string; reason: string; label: string; question?: string }>; practiceClosureOffer?: { attemptId: string }; practiceWrapUp?: { attemptId: string }; completion?: import('@luma/shared').LearningCompletedEvent; learningRecord?: { status: 'pending' | 'saved'; retryable: boolean } }>>([]);
   // 服务端每页只返回最新 30 条：olderCursor 是上一页的游标，olderCount 是列表前方已前插的更早消息条数。
   const savingLearningRunId = ref<string | null>(null);
   const learningRecordError = ref('');
@@ -175,6 +175,11 @@ export const useConversationStore = defineStore('conversation', () => {
       reply: (message.content as { reply?: TeachingReply }).reply,
       reasoningSummary: (message.content as { reasoningSummary?: string }).reasoningSummary ?? thinkingSummaries.value[message.runId ?? ''],
       diagrams: (message.content as { inlineDiagrams?: import('@luma/shared').Diagram[] }).inlineDiagrams,
+      practiceClosureOffer: (message.content as { practiceClosureOffer?: { attemptId: string } }).practiceClosureOffer,
+      practiceWrapUp: (message.content as { practiceWrapUp?: { attemptId: string } }).practiceWrapUp,
+      collectionConfirmation: (message.content as { collectionConfirmation?: { key: string; question: string } }).collectionConfirmation,
+      collectionOffers: (message.content as { collectionOffers?: Array<{ key: string; reason: string; label: string; question?: string }>; practiceClosureOffer?: { attemptId: string }; practiceWrapUp?: { attemptId: string } }).collectionOffers,
+      collectionOffer: (message.content as { collectionOffer?: { key: string; reason: string } }).collectionOffer,
       completion: (message.content as { learningCompletion?: import('@luma/shared').LearningCompletedEvent }).learningCompletion,
       learningRecord: (message.content as { learningRecord?: { status: 'pending' | 'saved'; retryable: boolean } }).learningRecord,
       text: ((message.content as { blocks?: Array<{ type: string; text?: string }> }).blocks ?? [])
@@ -302,7 +307,7 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  async function send(text: string, action?: TurnRequest['action'], subjectType: 'question' | 'knowledge' = 'question', intent?: api.LearningIntent, retryInput?: Partial<TurnRequest>, focus?: Pick<TurnRequest, 'artifactId' | 'artifactVersion' | 'sectionId' | 'attemptId' | 'exerciseId' | 'practiceMode'>): Promise<void> {
+  async function send(text: string, action?: TurnRequest['action'], subjectType: 'question' | 'knowledge' = 'question', intent?: api.LearningIntent, retryInput?: Partial<TurnRequest>, focus?: Pick<TurnRequest, 'artifactId' | 'artifactVersion' | 'sectionId' | 'attemptId' | 'exerciseId' | 'practiceMode' | 'practiceSubmission' | 'practiceWrapUp'>): Promise<void> {
     if (generating.value || waitingJob.value || reconnecting.value || needsReconnect.value || updatingRoute.value || stopping.value || editingSubject.value || switchingSubject.value || (!text.trim() && !action && !retryInput?.retryOfRunId)) return;
     const version = openVersion, session = sessionVersion(), turn = ++turnVersion;
     const sentAt = Date.now(); let firstVisible = false;

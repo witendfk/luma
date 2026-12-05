@@ -61,3 +61,25 @@ test('练习实际store：历史只读、切换失败保留当前、草稿照片
     assert.equal(old.exercises[0].myAnswer.textDraft, '旧轮原作答');
   } finally { scope.stop(); }
 });
+
+
+test('题集页面解码题目标识后再请求接口，不把冒号重复编码', () => {
+  const sandbox = miniappSandbox({}, {});
+  const { pageQueryValue, queryString } = sandbox.load('@/utils/query');
+  const key = 'exercise:q2';
+  assert.equal(pageQueryValue(encodeURIComponent(key)), key);
+  assert.equal(pageQueryValue(key), key);
+  assert.equal(pageQueryValue('bad%'), 'bad%');
+  assert.ok(queryString({ id: pageQueryValue(encodeURIComponent(key)) }).includes('exercise%3Aq2'));
+});
+
+test('题集按具体题目去重，不能把同题组两题折叠为一个学习对象', async () => {
+  const storage = storageMock();
+  const rows = [1, 2].map(n => ({ id: `c${n}`, subjectId: 'same-subject', collectionKey: `exercise:q${n}` }));
+  const sandbox = miniappSandbox({ '@/api/collections': { listCollections: async () => ({ items: rows, total: 2, nextCursor: null }) },
+    '@/utils/token': { getToken: () => 'local', sessionVersion: () => 1, onSessionCleared: () => () => {} } }, { uni: storage });
+  const { createPinia, setActivePinia } = sandbox.require('pinia'); setActivePinia(createPinia());
+  const { effectScope } = sandbox.require('vue'); const scope = effectScope();
+  try { const store = scope.run(() => sandbox.load('@/stores/notebook').useNotebookStore()); await store.load(); assert.equal(store.items.length, 2); }
+  finally { scope.stop(); }
+});

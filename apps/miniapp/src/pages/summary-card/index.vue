@@ -38,7 +38,7 @@ function source(): void {
 </script>
 <template>
   <view class="summary-page" :style="{ height: height + 'px' }">
-    <CollectionAction v-if="subjectId && card" :subject-id="subjectId" />
+    <CollectionAction v-if="subjectId && card" :subject-id="subjectId" label="收藏知识点" />
     <view v-if="loading" class="state"><view class="ring" /><text>正在打开知识手记…</text></view>
     <view v-else-if="error" class="state"><text>{{ error }}</text><button @tap="load">重新加载</button></view>
     <scroll-view v-else-if="card" class="summary-scroll" scroll-y>

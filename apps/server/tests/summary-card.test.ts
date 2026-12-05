@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { imageProviderFailure, imageApiStyle, decodeImageData, imageFromResponse, generateCompatibleImage } from '../src/lib/image-transport';
 import { SummarySource, summaryCardImageReady } from '../src/jobs/summary-card-contract';
 import { KnowledgeNote } from '../src/jobs/knowledge-note-contract';
-import { intervalNote } from './fixtures/knowledge-note';
+import { flowNote as intervalNote } from './fixtures/knowledge-note';
 import { projectMaterialTasks } from '../src/services/material-tasks';
 import { LearningCompletedEvent } from '@luma/shared';
 
@@ -93,7 +93,7 @@ test('总结材料卡保持原位、失败重试只保留最新状态，未发�
 });
 
 /** Exercise the actual task with model/storage/publish boundaries isolated. No provider or local worker is involved. */
-function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true, candidate?: unknown) {
+function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true, candidate?: unknown, repairedCandidate?: unknown) {
   const filename = path.resolve(__dirname, '../src/jobs/summary-card.task.ts'), realRequire = createRequire(filename), exports: any = {};
   const note = KnowledgeNote.parse(intervalNote);
   const events: string[] = [], writes: any[] = [], prompts: string[] = [];
@@ -104,7 +104,7 @@ function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvide
     if (name === '../lib/db') return { db: { generationJob: { findUniqueOrThrow: async () => job, updateMany: async ({ data }: any) => { writes.push(data.draftCheckpoint); return { count: 1 }; } }, learningCheckEvaluation: { findFirst: async () => validEvidence ? ({ id: 'evaluation' }) : null }, subjectRevision: { findFirst: async () => ({ id: 'r' }) } } };
     if (name === '../lib/env') return { env: () => ({ JOB_TOTAL_MS: 300000, MODEL_REQUEST_MS: 90000, LONG_TASK_CONTEXT_INPUT_TOKENS: 1000000 }) };
     if (name === '../lib/model-context') return { ...realRequire(name), modelContextWindow: () => 1000000 };
-    if (name === '../lib/model') return { nativeTool: (value: any) => value, nextAgentStep: async (input: any) => { events.push(input.purpose); prompts.push(input.messages[0].content); assert.equal(input.maxOutputTokens, 10000); return { kind: 'tool_calls', calls: [{ toolCallId: 'c', toolName: 'submitKnowledgeNote', input: candidate ?? note }], usage: { inputTokens: 100, outputTokens: 100 } }; } };
+    if (name === '../lib/model') return { nativeTool: (value: any) => value, nextAgentStep: async (input: any) => { events.push(input.purpose); prompts.push(input.messages[0].content); assert.ok(input.maxOutputTokens > 10000); return { kind: 'tool_calls', calls: [{ toolCallId: 'c', toolName: 'submitKnowledgeNote', input: events.filter(e => e === 'knowledge_note_design').length > 1 ? repairedCandidate ?? candidate ?? note : candidate ?? note }], usage: { inputTokens: 100, outputTokens: 100 } }; } };
     if (name === '../lib/model-accounting') return { accountJobModel: async () => 'call' };
     if (name === '../lib/model-image') throw new Error('手记不得调用专用生图模型');
     if (name === '../lib/knowledge-note-render') return { KNOWLEDGE_NOTE_RENDER_VERSION: 2, renderKnowledgeNote: async () => { events.push('render'); if (!renderPass) throw new Error('空间不足'); return { png: new Uint8Array([1]) }; } };
@@ -114,22 +114,22 @@ function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvide
   } }, { filename });
   return { run: () => exports.summaryCardTask({ jobId: 'j', workerId: 'w' }), events, writes, note, prompts };
 }
-test('最小手记只请求一次教学模型构图、本地绘制并发布；没有图片模型、复核或自动修正', async () => {
+test('正常手记一次构图；实际排版失败最多一次设计修复，不调用图片模型或数学复核', async () => {
   const pass = taskHarness(true); await pass.run();
   assert.deepEqual(pass.events, ['knowledge_note_design', 'render', 'publish']);
   const card = pass.writes.at(-1).data.summaryCard;
-  assert.equal(card.engine, 'knowledge-note-visual-v2');
+  assert.equal(card.engine, 'knowledge-note-flow-v3');
   assert.equal(card.validation, 'local'); assert.equal(card.reviewed, false);
   const fail = taskHarness(false); await assert.rejects(fail.run(), /排版未完成/);
-  assert.deepEqual(fail.events, ['knowledge_note_design', 'render']);
+  assert.deepEqual(fail.events, ['knowledge_note_design', 'render', 'knowledge_note_design', 'render']);
   assert.equal(fail.writes.at(-1).note, undefined, '无效布局不在下一次显式重试反复复用');
-  const resume = taskHarness(true, { engine: 'knowledge-note-minimal-v1', note: pass.note, imageKey: 'private.png' }); await resume.run();
+  const resume = taskHarness(true, { engine: 'knowledge-note-flow-v3', note: pass.note, imageKey: 'private.png' }); await resume.run();
   assert.deepEqual(resume.events, ['publish'], '已绘制成功的检查点恢复不重复调用模型');
   const legacy = taskHarness(true, { brief: { title: '旧总结' }, imageKey: 'old.png' }); await legacy.run();
   assert.deepEqual(legacy.events, ['knowledge_note_design', 'render', 'publish']);
   const candidate = taskHarness(true, { engine: 'knowledge-note-visual-v2', candidate: pass.note, diagnostics: [{ message: '旧版本误拒绝数学比较符' }] });
   await candidate.run();
-  assert.deepEqual(candidate.events, ['render', 'publish'], '校验规则修复后，合法旧候选只本地重绘，不再调用模型');
+  assert.deepEqual(candidate.events, ['knowledge_note_design', 'render', 'publish'], '旧坐标协议改为内容协议，不沿用失败布局');
 });
 
 test('显式重试带排版诊断修正，不反复绘制同一份失败布局；渲染器升级只本地复验一次', async () => {
@@ -137,12 +137,12 @@ test('显式重试带排版诊断修正，不反复绘制同一份失败布局�
     diagnostics: [{ path: 'render', message: '手记标注空间不足：顶点标签' }] };
   const same = taskHarness(true, previous); await same.run();
   assert.deepEqual(same.events, ['knowledge_note_design', 'render', 'publish']);
-  assert.match(same.prompts[0]!, /顶点标签/);
+  assert.doesNotMatch(same.prompts[0]!, /顶点标签/);
   const updated = taskHarness(true, { ...previous, renderVersion: 1 }); await updated.run();
-  assert.deepEqual(updated.events, ['render', 'publish']);
+  assert.deepEqual(updated.events, ['knowledge_note_design', 'render', 'publish']);
   const legacy = taskHarness(true, { ...previous, engine: 'knowledge-note-minimal-v1' }); await legacy.run();
   assert.deepEqual(legacy.events, ['knowledge_note_design', 'render', 'publish']);
-  assert.match(legacy.prompts[0]!, /graphic语义图元/);
+  assert.doesNotMatch(legacy.prompts[0]!, /手记标注空间不足/);
 });
 
 test('没有真实通过证据时，总结任务不得调用整理、生图或发布', async () => {
@@ -152,12 +152,12 @@ test('没有真实通过证据时，总结任务不得调用整理、生图或�
 });
 
 test('失败构图保留内部候选及字段诊断，不发布或自动反复调用模型', async () => {
-  const invalid = taskHarness(true, undefined, true, { ...intervalNote, width: 400 });
+  const invalid = taskHarness(true, undefined, true, { ...intervalNote, title: '' });
   await assert.rejects(invalid.run(), /构图未完成/);
-  assert.deepEqual(invalid.events, ['knowledge_note_design']);
+  assert.deepEqual(invalid.events, ['knowledge_note_design', 'knowledge_note_design']);
   const checkpoint = invalid.writes.at(-1);
-  assert.equal(checkpoint.candidate.width, 400);
-  assert.ok(checkpoint.diagnostics.some((entry: any) => entry.path === 'width'));
+  assert.equal(checkpoint.candidate.title, '');
+  assert.ok(checkpoint.diagnostics.some((entry: any) => entry.path === 'title'));
   assert.equal(checkpoint.note, undefined);
 });
 
@@ -186,3 +186,12 @@ test('图片服务错误保存明确分类，不回显上游密钥/地址；无�
   assert.equal(imageProviderFailure(400, '{"error":{"message":"unsupported modalities parameter"}}').reason, 'PROTOCOL');
   assert.equal(imageProviderFailure(503, '<html>upstream failed</html>').reason, 'UPSTREAM');
 });
+
+ test('有界构图修复接收真实诊断，第二次合法稿才可发布', async () => {
+  const invalid = { ...intervalNote, title: '' };
+  const harness = taskHarness(true, undefined, true, invalid, intervalNote);
+  await harness.run();
+  assert.deepEqual(harness.events, ['knowledge_note_design', 'knowledge_note_design', 'render', 'publish']);
+  assert.match(harness.prompts[1]!, /title/);
+  assert.match(harness.prompts[1]!, /内容结构/);
+ });

@@ -2,89 +2,90 @@ import sharp from 'sharp';
 import { KnowledgeNote, type NoteElement } from '../jobs/knowledge-note-contract';
 import { renderFormula } from './content-render';
 import { renderGraphic } from './teaching-graphic';
+import { renderKnowledgeNote as renderLegacy } from './legacy-knowledge-note-render';
 
-const palette = { ink: '#344137', green: '#617d55', amber: '#b5833e', muted: '#87927c', paper: '#faf8ef', sage: '#e8eedf', sand: '#f2e7cf' };
-const xml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
-const widthOf = (s: string, size: number) => [...s].reduce((n, c) => n + (/[^\x00-\xff]/.test(c) ? size : /[ilI.,:;'!| ]/.test(c) ? size * .32 : size * .64), 0);
-export function noteLines(text: string, width: number, size: number): string[] {
-  const rows: string[] = []; let row = '';
-  for (const char of text) {
-    if (char === '\n') { rows.push(row); row = ''; continue; }
-    if (row && widthOf(row + char, size) > width) { rows.push(row); row = ''; }
-    row += char;
-  }
-  if (row) rows.push(row); return rows;
+const colors = { ink:'#344137', green:'#617d55', amber:'#b5833e', muted:'#87927c', paper:'#faf8ef', sage:'#e8eedf', sand:'#f2e7cf' };
+const xml = (s:string) => s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]!));
+export const KNOWLEDGE_NOTE_RENDER_VERSION = 4;
+type Piece = { svg:string; height:number };
+/** Measure and paint one layout; the model never supplies a clipping rectangle. */
+async function plainText(text:string,width:number,size=28,color:string=colors.ink,bold=false):Promise<Piece> {
+  const result=await sharp({text:{text:`<span foreground="${color}">${xml(text)}</span>`,font:`PingFang SC ${bold?'Bold ':''}${size}`,dpi:72,width:Math.floor(width),wrap:'char',rgba:true,spacing:Math.round(size*.4)}}).png().toBuffer({resolveWithObject:true});
+  return {svg:`<g><title>${xml(text)}</title><image width="${result.info.width}" height="${result.info.height}" href="data:image/png;base64,${result.data.toString('base64')}"/></g>`,height:result.info.height};
 }
-// Changing this allows an old failed candidate one local redraw after a renderer fix.
-export const KNOWLEDGE_NOTE_RENDER_VERSION = 2;
-async function textSvg(text: string, x: number, y: number, width: number, height: number, size: number, color: string, bold = false) {
-  // Measure and draw the same Pango layout. Character-count estimates mismeasure
-  // minus signs/mixed formulas and charge trailing line spacing to single labels.
-  // No height/auto-fit is supplied: font size remains fixed and overflow is rejected.
-  const rendered = await sharp({ text: { text: `<span foreground="${color}">${xml(text)}</span>`,
-    font: `PingFang SC ${bold ? 'Bold ' : ''}${size}`, dpi: 72, width: Math.floor(width),
-    wrap: 'char', rgba: true, spacing: Math.round(size * .4) } }).png().toBuffer({ resolveWithObject: true });
-  if (rendered.info.height > height || rendered.info.width > width) throw new Error(`手记标注空间不足：${text.slice(0,18)}；需高度${rendered.info.height}，实际${height}`);
-  return `<g><title>${xml(text)}</title><image x="${x}" y="${y}" width="${rendered.info.width}" height="${rendered.info.height}" href="data:image/png;base64,${rendered.data.toString('base64')}"/></g>`;
-}
-const iconPaths: Record<Extract<NoteElement, { kind: 'icon' }>['name'], string> = {
-  station: '<path d="M15 88V43L50 12 85 43V88M12 43H88M27 88V55H73V88M5 89H95M42 55V88M58 55V88"/><path d="M34 31H66"/>',
-  flag: '<path d="M25 93V12M27 13Q50 1 76 15L66 45Q49 34 28 45M12 94H42"/>',
-  lightbulb: '<path d="M33 67Q13 47 29 25Q50 1 73 26Q87 47 67 67L64 79H37ZM39 87H62M44 94H57M43 67V49L36 42M57 67V49L64 42M8 43H0M92 43H100M17 12L10 5M83 12L90 5"/>',
-  warning: '<path d="M50 9L94 88Q96 93 89 93H11Q4 93 8 86L46 11Q49 5 53 11M50 35V61M49 74H51"/>',
-  pencil: '<path d="M17 82L25 61 74 12Q79 7 88 17Q93 22 88 28L39 77ZM25 61L39 77M68 18L82 33M17 82L9 90 28 85"/>',
-  eye: '<path d="M5 50Q48 1 95 50Q51 98 5 50M50 31A19 19 0 1 1 49.9 31M49 42A8 8 0 1 1 48.9 42"/>',
-  book: '<path d="M50 24Q28 11 9 17V81Q30 74 50 86Q70 74 91 81V17Q72 11 50 24V86M20 32L40 35M20 46L40 49M60 35L80 32M60 49L80 46"/>',
-  student: '<path d="M38 36Q23 32 26 19Q29 4 44 8Q60 9 56 27Q52 39 38 36M27 14Q37 18 53 10M35 40Q19 45 16 70L12 89M37 43L45 64 70 69M27 61L31 80H67M58 79L73 48H95L80 82H45M10 91H95"/>',
-  steps: '<path d="M8 88H30V64H52V40H74V16H95M15 63L75 3M61 3H75V17"/>',
-};
-
-/** No model markup is executed: only validated coordinates, escaped text, local MathJax and linework. */
-export async function renderKnowledgeNote(input: KnowledgeNote): Promise<{ png: Buffer; svg: string; width: number; height: number }> {
-  const note = KnowledgeNote.parse(input);
-  let content = `<rect width="${note.width}" height="${note.height}" fill="${palette.paper}"/>`;
-  content += '<defs><pattern id="paper" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".65" fill="#d8d0ba" opacity=".25"/></pattern>';
-  for (const [name, color] of Object.entries(palette)) content += `<marker id="arrow-${name}" markerWidth="12" markerHeight="12" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1L9 5L1 9" fill="none" stroke="${color}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></marker>`;
-  content += `</defs><rect width="${note.width}" height="${note.height}" fill="url(#paper)"/>`;
-  content += await textSvg('LUMA  /  知识点手记', 48, 27, 800, 40, 23, palette.muted);
-  content += await textSvg(note.title, 48, 76, note.width - 96, 86, 50, palette.ink, true);
-  content += `<path d="M48 224 Q${note.width/2} 221 ${note.width-48} 225" fill="none" stroke="${palette.amber}" stroke-width="2"/>`;
-  content += await textSvg(note.takeaway, 52, 161, note.width - 104, 66, 27, palette.ink);
-  for (const [i, panel] of note.panels.entries()) {
-    let body = '';
-    if (panel.frame !== 'open') body += `<rect x="1" y="1" width="${panel.w-2}" height="${panel.h-2}" rx="16" fill="none" stroke="${palette[panel.frame]}" stroke-width="2"/>`;
-    body += `<circle cx="32" cy="30" r="18" fill="${palette.sand}"/>` + await textSvg(String(i+1).padStart(2,'0'),20,14,32,35,23,palette.amber,true);
-    body += await textSvg(panel.title, 62, 12, panel.w - 90, 48, 29, palette.green, true);
-    // Background shapes first, strokes next, labels last, regardless of model ordering.
-    for (const element of [...panel.elements].sort((a,b) => rank(a.kind) - rank(b.kind))) {
-      const e = element;
-      if (e.kind === 'shape') {
-        const attrs = `stroke="${palette[e.color]}" fill="${palette[e.fill]}" stroke-width="2.4" ${e.dashed ? 'stroke-dasharray="7 6"' : ''}`;
-        body += e.shape === 'ellipse' ? `<ellipse cx="${e.x+e.w/2}" cy="${e.y+e.h/2}" rx="${e.w/2}" ry="${e.h/2}" ${attrs}/>`
-          : `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="12" ${attrs}/>`;
-      } else if (e.kind === 'stroke') body += `<polyline points="${e.points.map((p) => p.join(',')).join(' ')}" fill="none" stroke="${palette[e.color]}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" ${e.arrow ? `marker-end="url(#arrow-${e.color})"` : ''} ${e.dashed ? 'stroke-dasharray="8 7"' : ''}/>`;
-      else if (e.kind === 'icon') body += `<g transform="translate(${e.x} ${e.y}) scale(${e.w/100} ${e.h/100})" fill="none" stroke="${palette[e.color]}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">${iconPaths[e.name]}</g>`;
-      else if (e.kind === 'text') body += await textSvg(e.text,e.x,e.y,e.w,e.h,e.size,palette[e.color],e.bold);
-      else if (e.kind === 'graphic') {
-        const png = await renderGraphic(e.graphic), metadata = await sharp(png).metadata();
-        const scale = Math.min(e.w / metadata.width!, e.h / metadata.height!);
-        // renderGraphic rasterizes at 2x density; half the bitmap is its logical size.
-        if (scale < .5) throw new Error('手记数学图区域过小：须保留640像素宽及图示原始比例');
-        body += `<image x="${e.x}" y="${e.y}" width="${metadata.width! * scale}" height="${metadata.height! * scale}" href="data:image/png;base64,${png.toString('base64')}"/>`;
-      } else {
-        const formula = await renderFormula(e.latex, true);
-        const scale = Math.min(e.w/formula.width,e.h/formula.height,2.2);
-        if (scale < .95) throw new Error(`手记公式空间不足：${e.latex.slice(0,30)}；请扩大公式区域`);
-        body += `<image x="${e.x}" y="${e.y+(e.h-formula.height*scale)/2}" width="${formula.width*scale}" height="${formula.height*scale}" href="${formula.src}"/>`;
+const move=(piece:Piece,x:number,y:number)=>`<g transform="translate(${x} ${y})">${piece.svg}</g>`;
+async function text(source:string,width:number,size=28,color:string=colors.ink,bold=false):Promise<Piece> {
+  if(!/\$|\\\(|\\\[/.test(source))return plainText(source,width,size,color,bold);
+  const parts=source.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([^\n]*?\\\)|\\\[[\s\S]*?\\\])/g).filter(Boolean);
+  let svg='',x=0,y=0,lineHeight=size*1.5;
+  for(const part of parts){
+    const math=part.startsWith('$')||part.startsWith('\\(')||part.startsWith('\\[');
+    if(math){
+      const delimiter=part.startsWith('$$')||part.startsWith('\\')?2:1;
+      const formula=await renderFormula(part.slice(delimiter,-delimiter));
+      const scale=Math.min(size/18,width/formula.width),w=formula.width*scale,h=formula.height*scale;
+      if(x+w>width&&x){y+=lineHeight;x=0;lineHeight=size*1.5;}
+      svg+=`<image x="${x}" y="${y}" width="${w}" height="${h}" href="${formula.src}"/>`;x+=w+5;lineHeight=Math.max(lineHeight,h+10);
+    }else{
+      for(const char of part){
+        if(char==='\n'){y+=lineHeight;x=0;lineHeight=size*1.5;continue;}
+        if(/\s/.test(char)){x+=size*.35;continue;}
+        const piece=await plainText(char,width,size,color,bold);
+        const w=/\s/.test(char)?size*.35:(piece.svg.match(/width="([\d.]+)"/)?.[1]?Number(piece.svg.match(/width="([\d.]+)"/)![1]):size)+1;
+        if(x+w>width&&x){y+=lineHeight;x=0;lineHeight=size*1.5;}
+        if(char.trim())svg+=move(piece,x,y);x+=w;
       }
     }
-    content += `<g transform="translate(${panel.x} ${panel.y})">${body}</g>`;
   }
-  const footerY=note.height-106;
-  content += `<path d="M48 ${footerY-12}H${note.width-48}" stroke="#d9d6c7" stroke-width="1.5"/>`;
-  content += await textSvg('易错提醒',50,footerY,150,50,26,palette.amber,true);
-  content += await textSvg(note.pitfall,202,footerY,note.width-252,88,26,palette.ink);
-  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${note.width}" height="${note.height}" viewBox="0 0 ${note.width} ${note.height}"><g font-family="PingFang SC,Noto Sans CJK SC,Heiti SC,sans-serif">${content}</g></svg>`;
-  return { png: await sharp(Buffer.from(svg),{limitInputPixels:4_000_000}).png().toBuffer(), svg, width:note.width,height:note.height };
+  return {svg:`<title>${xml(source)}</title>${svg}`,height:y+lineHeight};
 }
-function rank(kind: NoteElement['kind']) { return kind === 'shape' ? 0 : kind === 'stroke' ? 1 : kind === 'icon' ? 2 : 3; }
+async function elementPiece(element:NoteElement,width:number):Promise<Piece> {
+  if(element.kind==='text')return text(element.text,width,28,element.emphasis==='caution'?colors.amber:colors.ink,element.emphasis==='key');
+  if(element.kind==='formula') {
+    const formula=await renderFormula(element.latex,true);
+    const scale=Math.min(1.6,width/formula.width),height=formula.height*scale;
+    return {svg:`<title>${xml(element.latex)}</title><image width="${formula.width*scale}" height="${height}" href="${formula.src}"/>`,height};
+  }
+  if(element.kind==='graphic') {
+    const png=await renderGraphic(element.graphic),meta=await sharp(png).metadata(),height=width*meta.height!/meta.width!;
+    return {svg:`<image width="${width}" height="${height}" href="data:image/png;base64,${png.toString('base64')}"/>`,height};
+  }
+  const across=element.direction==='across' && element.nodes.length<=3;
+  const gap=60, nodeWidth=across?(width-gap*(element.nodes.length-1))/element.nodes.length:width;
+  const nodes=await Promise.all(element.nodes.map(s=>text(s,nodeWidth-40,27,colors.ink,true)));
+  const heights=nodes.map(n=>n.height+40),positions=nodes.map((_,i)=>({x:across?i*(nodeWidth+gap):0,y:across?0:heights.slice(0,i).reduce((a,b)=>a+b+gap,0)}));
+  let svg='';
+  for(const [i,node] of nodes.entries()){const p=positions[i]!;svg+=`<rect x="${p.x}" y="${p.y}" width="${nodeWidth}" height="${heights[i]}" rx="16" fill="${i%2?colors.sand:colors.sage}"/>`+move(node,p.x+20,p.y+20);}
+  let extraY=across?Math.max(...heights):heights.reduce((a,b)=>a+b,0)+gap*(nodes.length-1);
+  for(const link of element.links) {
+    const from=positions[link.from]!,to=positions[link.to]!;
+    const x1=across?from.x+nodeWidth:nodeWidth/2,y1=across?from.y+heights[link.from]!/2:from.y+heights[link.from]!;
+    const x2=across?to.x:nodeWidth/2,y2=across?to.y+heights[link.to]!/2:to.y;
+    svg+=`<path d="M${x1} ${y1}L${x2} ${y2}" fill="none" stroke="${colors.green}" stroke-width="2.5" marker-end="url(#relation-arrow)"/>`;
+    if(link.label){const relation=await text(link.label,width,25,colors.green);svg+=move(relation,0,extraY+22);extraY+=relation.height+22;}
+  }
+  return {svg,height:extraY};
+}
+
+export async function renderKnowledgeNote(input:unknown):Promise<{png:Buffer;svg:string;width:number;height:number}> {
+  // Existing published designs stay readable, but all new model output uses v2.
+  if((input as {version?:number})?.version===1)return renderLegacy(input as never);
+  const note=KnowledgeNote.parse(input),width=1440,margin=48,gap=24;
+  let svg=`<defs><marker id="relation-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M1 1L8 4.5L1 8" fill="none" stroke="${colors.green}" stroke-width="1.5"/></marker></defs><rect width="100%" height="100%" fill="${colors.paper}"/>`,y=32;
+  for(const [content,size,color,bold] of [['LUMA  /  知识点手记',23,colors.muted,false],[note.title,46,colors.ink,true],[note.takeaway,28,colors.ink,false]] as const){const p=await text(content,width-margin*2,size,color,bold);svg+=move(p,margin,y);y+=p.height+24;}
+  svg+=`<path d="M48 ${y}H1392" stroke="${colors.amber}" stroke-width="2"/>`;y+=28;
+  for(let i=0;i<note.panels.length;){
+    const row=note.panels[i]!.span==='half'&&note.panels[i+1]?.span==='half'?note.panels.slice(i,i+2):[note.panels[i]!];
+    const panelWidth=(width-margin*2-gap*(row.length-1))/row.length;
+    const panels=await Promise.all(row.map(async(panel,index)=>{let body='',py=28;
+      const heading=await text(`${String(i+index+1).padStart(2,'0')}  ${panel.title}`,panelWidth-48,31,colors.green,true);body+=move(heading,24,py);py+=heading.height+30;
+      for(const element of panel.elements){const piece=await elementPiece(element,panelWidth-48);body+=move(piece,24,py);py+=piece.height+24;}
+      return {body,height:py+4,frame:panel.frame};}));
+    const height=Math.max(...panels.map(p=>p.height));
+    panels.forEach((panel,j)=>{const x=margin+j*(panelWidth+gap);svg+=`<g transform="translate(${x} ${y})"><rect width="${panelWidth}" height="${height}" rx="18" fill="none" stroke="${panel.frame==='amber'?colors.amber:panel.frame==='green'?colors.green:'#d8dece'}" stroke-width="2"/>${panel.body}</g>`;});
+    y+=height+gap;i+=row.length;
+  }
+  const footer=await text(`易错提醒  ${note.pitfall}`,width-margin*2,27,colors.amber);svg+=move(footer,margin,y+12);y+=footer.height+56;
+  const height=Math.ceil(y);svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svg}</svg>`;
+  return {png:await sharp(Buffer.from(svg),{limitInputPixels:64_000_000}).png().toBuffer(),svg,width,height};
+}

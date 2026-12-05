@@ -37,3 +37,17 @@ export const intervalNote = {
       ]},
   ], pitfall:'把n项误当成n次增加，会把起点也算成一步，多加一个d。',
 };
+
+export const flowNote = {
+  version: 2, title: '和固定时的乘积', takeaway: '条件、推理和取等相互对应。', pitfall: '上界与能取到的最大值要区分。',
+  panels: [
+    { id: 'relation', title: '看清关系', meaning: '理解和固定时两个量的变化', span: 'half', frame: 'green', elements: [
+      {kind:'relationship',direction:'down',nodes:['和固定','乘积有上界'],links:[{from:0,to:1,label:'基本不等式'}]},
+      {kind:'formula',latex:'a+b\\ge2\\sqrt{ab}'},
+    ]},
+    { id: 'equal', title: '等号条件', meaning: '两项相等并满足原条件', span: 'half', frame: 'amber', elements: [
+      {kind:'text',text:'还需验证两项相等时满足原条件。',emphasis:'key'},
+      {kind:'formula',latex:'a=b'},
+    ]},
+  ],
+};

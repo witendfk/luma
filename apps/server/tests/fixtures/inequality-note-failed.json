@@ -1,0 +1,301 @@
+{
+  "title": "基本不等式：和定积最大与\"乘1\"技巧",
+  "width": 1400,
+  "height": 1120,
+  "panels": [
+    {
+      "h": 765,
+      "w": 650,
+      "x": 40,
+      "y": 230,
+      "id": "panel1_max_product",
+      "frame": "green",
+      "title": "（1）和为定值 → 积有最大值",
+      "meaning": "把 2x 与 y 看作基本不等式的两项（而非直接用 x+y），由 2x+y=3 推出 xy 的上界，并在等号条件 2x=y 处取到最大值 9/8。",
+      "elements": [
+        {
+          "h": 42,
+          "w": 580,
+          "x": 30,
+          "y": 65,
+          "kind": "text",
+          "size": 26,
+          "text": "条件：2x + y = 3，x>0，y>0，求 xy 的最大值",
+          "color": "ink"
+        },
+        {
+          "h": 70,
+          "w": 560,
+          "x": 40,
+          "y": 125,
+          "kind": "formula",
+          "latex": "2x+y\\ \\ge\\ 2\\sqrt{2xy}"
+        },
+        {
+          "h": 58,
+          "w": 85,
+          "x": 55,
+          "y": 130,
+          "fill": "sand",
+          "kind": "shape",
+          "color": "amber",
+          "shape": "ellipse",
+          "dashed": true
+        },
+        {
+          "h": 58,
+          "w": 55,
+          "x": 200,
+          "y": 130,
+          "fill": "sand",
+          "kind": "shape",
+          "color": "amber",
+          "shape": "ellipse",
+          "dashed": true
+        },
+        {
+          "h": 84,
+          "w": 340,
+          "x": 285,
+          "y": 140,
+          "kind": "text",
+          "size": 24,
+          "text": "两项配对：2x 与 y（系数不是 1，也要先配好再用）",
+          "color": "amber"
+        },
+        {
+          "h": 70,
+          "w": 570,
+          "x": 40,
+          "y": 235,
+          "kind": "formula",
+          "latex": "3\\ \\ge\\ 2\\sqrt{2xy}\\ \\Rightarrow\\ xy\\ \\le\\ \\frac{9}{8}"
+        },
+        {
+          "h": 92,
+          "w": 560,
+          "x": 40,
+          "y": 335,
+          "fill": "sage",
+          "kind": "shape",
+          "color": "green",
+          "shape": "rect"
+        },
+        {
+          "h": 58,
+          "w": 520,
+          "x": 60,
+          "y": 352,
+          "bold": true,
+          "kind": "text",
+          "size": 27,
+          "text": "最大值 xy = 9/8，但还要确认能取到",
+          "color": "green"
+        },
+        {
+          "kind": "stroke",
+          "arrow": true,
+          "color": "ink",
+          "points": [
+            [
+              320,
+              430
+            ],
+            [
+              320,
+              490
+            ]
+          ]
+        },
+        {
+          "h": 42,
+          "w": 590,
+          "x": 30,
+          "y": 500,
+          "kind": "text",
+          "size": 26,
+          "text": "等号条件：2x = y，联立 2x+y=3 解得",
+          "color": "ink"
+        },
+        {
+          "h": 70,
+          "w": 420,
+          "x": 120,
+          "y": 560,
+          "kind": "formula",
+          "latex": "x=\\frac{3}{4},\\quad y=\\frac{3}{2}"
+        },
+        {
+          "h": 92,
+          "w": 560,
+          "x": 40,
+          "y": 655,
+          "fill": "sand",
+          "kind": "shape",
+          "color": "amber",
+          "shape": "rect",
+          "dashed": true
+        },
+        {
+          "h": 58,
+          "w": 520,
+          "x": 60,
+          "y": 672,
+          "kind": "text",
+          "size": 26,
+          "text": "代入验证：2×¾ + 3/2 = 3 ✓，最值取到",
+          "color": "ink"
+        }
+      ]
+    },
+    {
+      "h": 765,
+      "w": 654,
+      "x": 706,
+      "y": 230,
+      "id": "panel2_multiply_one",
+      "frame": "amber",
+      "title": "（2）乘1构造定积 → 下界",
+      "meaning": "分式目标式不能直接用基本不等式：乘以 (2x+y)/3（值恰为1），展开后 y/x 与 4x/y 乘积为定值 4，从而得到最小值 8/3。",
+      "elements": [
+        {
+          "h": 42,
+          "w": 580,
+          "x": 30,
+          "y": 65,
+          "kind": "text",
+          "size": 26,
+          "text": "条件同上，求 1/x + 2/y 的最小值",
+          "color": "ink"
+        },
+        {
+          "h": 60,
+          "w": 580,
+          "x": 30,
+          "y": 118,
+          "fill": "sand",
+          "kind": "shape",
+          "color": "amber",
+          "shape": "rect",
+          "dashed": true
+        },
+        {
+          "h": 46,
+          "w": 550,
+          "x": 45,
+          "y": 126,
+          "kind": "text",
+          "size": 24,
+          "text": "直接对原式用基本不等式行不通 → 乘 1：(2x+y)/3 = 1",
+          "color": "amber"
+        },
+        {
+          "h": 80,
+          "w": 600,
+          "x": 30,
+          "y": 205,
+          "kind": "formula",
+          "latex": "\\frac{1}{x}+\\frac{2}{y}=\\frac{1}{3}\\Big(4+\\frac{y}{x}+\\frac{4x}{y}\\Big)"
+        },
+        {
+          "h": 62,
+          "w": 115,
+          "x": 345,
+          "y": 210,
+          "fill": "sage",
+          "kind": "shape",
+          "color": "green",
+          "shape": "ellipse",
+          "dashed": true
+        },
+        {
+          "h": 62,
+          "w": 130,
+          "x": 465,
+          "y": 210,
+          "fill": "sage",
+          "kind": "shape",
+          "color": "green",
+          "shape": "ellipse",
+          "dashed": true
+        },
+        {
+          "h": 42,
+          "w": 560,
+          "x": 45,
+          "y": 300,
+          "bold": true,
+          "kind": "text",
+          "size": 26,
+          "text": "两项之积是定值：y/x · 4x/y = 4",
+          "color": "green"
+        },
+        {
+          "h": 80,
+          "w": 560,
+          "x": 45,
+          "y": 355,
+          "kind": "formula",
+          "latex": "\\ge\\ \\frac{4+2\\sqrt{4}}{3}=\\frac{8}{3}"
+        },
+        {
+          "kind": "stroke",
+          "arrow": true,
+          "color": "ink",
+          "points": [
+            [
+              320,
+              445
+            ],
+            [
+              320,
+              500
+            ]
+          ]
+        },
+        {
+          "h": 42,
+          "w": 590,
+          "x": 30,
+          "y": 510,
+          "kind": "text",
+          "size": 26,
+          "text": "等号条件：y/x = 4x/y，得 y = 2x，联立解得",
+          "color": "ink"
+        },
+        {
+          "h": 70,
+          "w": 430,
+          "x": 110,
+          "y": 568,
+          "kind": "formula",
+          "latex": "x=\\frac{3}{4},\\quad y=\\frac{3}{2}"
+        },
+        {
+          "h": 92,
+          "w": 570,
+          "x": 40,
+          "y": 655,
+          "fill": "sand",
+          "kind": "shape",
+          "color": "amber",
+          "shape": "rect",
+          "dashed": true
+        },
+        {
+          "h": 58,
+          "w": 530,
+          "x": 60,
+          "y": 672,
+          "kind": "text",
+          "size": 26,
+          "text": "与第(1)问同一组取值；代入 4/3+4/3 = 8/3 ✓",
+          "color": "ink"
+        }
+      ]
+    }
+  ],
+  "pitfall": "只算出上界/下界不够，必须解出等号条件中的 x、y 并代入验证最值能取到；系数不是1时先配好两项再配对，不能直接对原式硬用不等式。",
+  "version": 1,
+  "takeaway": "两项凑对是关键：和为定值积有上界；分式最值靠乘1构造乘积为定值的两项，最后都要解等号并代入验证。"
+}

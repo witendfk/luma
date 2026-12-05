@@ -20,7 +20,7 @@ export const useNotebookStore = defineStore('notebook', () => {
       const result = await listCollections({ view: view.value, keyword: keyword.value.trim(), reviewStatus: status.value === 'all' ? undefined : status.value, cursor: more ? nextCursor.value! : undefined });
       if (!current()) return;
       const rows = more ? [...items.value, ...result.items] : result.items;
-      items.value = rows.filter((row, i) => rows.findIndex((r) => r.subjectId === row.subjectId) === i);
+      items.value = rows.filter((row, i) => rows.findIndex((r) => (r.collectionKey ?? r.subjectId) === (row.collectionKey ?? row.subjectId)) === i);
       total.value = result.total; nextCursor.value = result.nextCursor; loaded.value = true;
     } catch (err) { if (current()) error.value = err instanceof Error ? err.message : '学习记录未能加载'; }
     finally { if (current()) loading.value = false; }

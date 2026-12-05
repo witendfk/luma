@@ -25,6 +25,9 @@ export interface TaskFrameGoal {
 }
 
 export interface TaskFrame {
+  practiceSubmission?: boolean;
+  practiceDraftVersion?: number;
+  practiceWrapUp?: import('../services/practice-wrap-up').PracticeWrapUp;
   /** 首次已确认教学回复；重试保留，确认前的澄清不算教学。 */
   guidanceFirst?: boolean;
   backgroundMaterials?: boolean;
@@ -60,6 +63,9 @@ export function taskFrameFrom(json: unknown): TaskFrame {
   if (!json || typeof json !== 'object') return base;
   const src = json as Partial<TaskFrame>;
   return {
+    practiceSubmission: src.practiceSubmission,
+    practiceDraftVersion: src.practiceDraftVersion,
+    practiceWrapUp: src.practiceWrapUp,
     guidanceFirst: src.guidanceFirst,
     backgroundMaterials: src.backgroundMaterials,
     lessonOffer: src.lessonOffer,

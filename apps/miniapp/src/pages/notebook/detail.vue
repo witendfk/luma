@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onScopeDispose } from 'vue';
 import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app';
+import { pageQueryValue } from '@/utils/query';
 import { readNoteDraft, rememberNoteDraft, clearNoteDraft } from '@/utils/note-draft';
 import { getCollection, saveCollection, removeCollection, type CollectionDetail } from '@/api/collections';
 import type { CollectionMaterial } from '@luma/shared';
@@ -17,10 +18,10 @@ const completed = computed(() => item.value?.attempts.filter((a) => a.stage === 
 const rounds = computed(() => (item.value?.attempts ?? []).map((attempt) => {
   const sameSet = item.value!.attempts.filter((a) => a.artifactId === attempt.artifactId);
   const setNumber = practices.value.findIndex((m) => m.id === attempt.artifactId) + 1;
-  return { ...attempt, label: `${practices.value.length > 1 ? `题组 ${setNumber} · ` : ''}第 ${sameSet.length - sameSet.findIndex((a) => a.id === attempt.id)} 轮`, status: attempt.stage === 'summary' ? '已完成' : attempt.stage === 'review' ? '待自评' : '作答中' };
+  return { ...attempt, label: `${practices.value.length > 1 ? `题组 ${setNumber} · ` : ''}第 ${sameSet.length - sameSet.findIndex((a) => a.id === attempt.id)} 轮`, status: attempt.stage === 'summary' ? '已完成' : attempt.stage === 'review' ? '待讨论' : '作答中' };
 }));
 const date = (s: string) => { const d = new Date(s); return `${d.getMonth() + 1}月${d.getDate()}日`; };
-onLoad((query) => { id.value = query?.id ?? ''; });
+onLoad((query) => { id.value = pageQueryValue(query?.id); });
 onShow(() => { if (!editing.value) void load(); });
 async function load(): Promise<void> {
   const version = ++epoch, session = sessionVersion(); loading.value = true; error.value = '';
@@ -61,11 +62,16 @@ function materialNote(material: CollectionMaterial): string {
   const position = material.historical ? `原内容第 ${material.subjectVersion} 版` : material.type === 'lesson' ? '保留阅读位置' : material.type === 'summary_card' ? '查看学习总结' : '继续当前轮次';
   return `${kind} v${material.version} · ${position}`;
 }
-function openChat(): void { if (!item.value) return; remember(); uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(item.value.conversationId)}&topic=${encodeURIComponent(id.value)}` }); }
+function openChat(): void {
+  if (!item.value) return; remember();
+  const row = item.value, source = row.source;
+  const focus = source?.kind === 'exercise' && source.artifactId && source.attemptId ? `&artifactId=${encodeURIComponent(source.artifactId)}&artifactVersion=${source.artifactVersion ?? 1}&attemptId=${encodeURIComponent(source.attemptId)}&exerciseId=${encodeURIComponent(source.id)}` : source?.messageId ? `&messageId=${encodeURIComponent(source.messageId)}` : '';
+  uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(row.conversationId)}&topic=${encodeURIComponent(row.subjectId)}${focus}` });
+}
 function remove(): void {
   if (busy.value || !item.value) return;
   remember();
-  uni.showModal({ title: '从错题本移除？', content: '只取消收藏，原对话、笔记、讲解和练习记录都会保留。', confirmText: '移除收藏', cancelText: '保留', confirmColor: '#927c61', success: (res) => { if (res.confirm) void mutateRemoval(); } });
+  uni.showModal({ title: '从题集移除？', content: '只取消收藏，原对话、笔记、讲解和练习记录都会保留。', confirmText: '移除收藏', cancelText: '保留', confirmColor: '#927c61', success: (res) => { if (res.confirm) void mutateRemoval(); } });
 }
 async function mutateRemoval(restore = false): Promise<void> {
   if (busy.value || !item.value) return;
@@ -83,7 +89,7 @@ function viewRound(artifactId: string, roundId: string): void { remember(); hist
     <scroll-view v-else class="detail-scroll" scroll-y enhanced :bounces="false" :show-scrollbar="false">
       <view class="detail-content">
         <view v-if="item.removedAt" class="removed-note"><text>这条记录已取消收藏，原内容与笔记仍保留。</text><button class="quiet text-action" :disabled="busy" @tap="mutateRemoval(true)">重新收藏</button></view>
-        <view class="meta"><text>{{ item.type === 'knowledge' ? '知识点记录' : '错题记录' }}</text><button class="quiet review-toggle" :disabled="busy || !!item.removedAt" @tap="review"><view class="status-dot" :class="{ done: item.reviewStatus === 'reviewed' }" />{{ item.reviewStatus === 'reviewed' ? '已复习 · 改为待复习' : '待复习 · 标记已复习' }}</button></view>
+        <view class="meta"><text>{{ item.type === 'knowledge' ? '知识点记录' : '收藏题目' }}</text><button class="quiet review-toggle" :disabled="busy || !!item.removedAt" @tap="review"><view class="status-dot" :class="{ done: item.reviewStatus === 'reviewed' }" />{{ item.reviewStatus === 'reviewed' ? '已复习 · 改为待复习' : '待复习 · 标记已复习' }}</button></view>
         <text class="title">{{ item.type === 'knowledge' ? '留住这一刻的理解' : '再看一次，慢慢想明白' }}</text><text v-if="item.tags.length" class="tags">{{ item.tags.join(' · ') }}</text>
         <view class="subject"><text class="section-label">{{ item.type === 'knowledge' ? '最初的困惑' : '回到题目' }}</text><StudyText :text="item.text" /><button v-if="item.attachmentIds.length" class="quiet text-action" @tap="previewRemoteAttachments(item.attachmentIds)"><LumaIcon name="photo" :size="14" />查看原图 · {{ item.attachmentIds.length }} 张</button></view>
         <view class="material-links">
@@ -91,7 +97,7 @@ function viewRound(artifactId: string, roundId: string): void { remember(); hist
           <text v-if="!item.materials.length" class="material-empty">还没有讲解或练习，可以回原对话继续问。</text>
         </view>
         <view class="notes"><view class="section-head"><text class="section-label">我的理解</text><button v-if="!editing && !item.removedAt" class="quiet text-action" :disabled="busy" @tap="edit">{{ item.note ? '编辑笔记' : '记一笔' }}</button></view><template v-if="editing"><textarea v-model="draft" class="note-input" :disabled="busy" :maxlength="2000" :show-confirm-bar="false" placeholder="记下哪里容易错，或用自己的话解释一下…" @input="remember" /><view class="note-actions"><text>{{ draft.length }}/2000 · {{ draftSaved ? '草稿留在本机' : '草稿未能保存，请勿退出' }}</text><button class="quiet text-action" :disabled="busy" @tap="cancel">取消</button><button class="quiet text-action save-note" :disabled="busy" @tap="save">{{ busy ? '保存中…' : '保存笔记' }}</button></view></template><view v-else class="note-text" :class="{ placeholder: !item.note }"><StudyText v-if="item.note" :text="item.note" /><text v-else>不用抄解析。写下让你突然想通的那一句。</text></view></view>
-        <view v-if="practices.length" class="practice-history"><view class="section-head"><text class="section-label">练习记录</text><button v-if="rounds.length" class="quiet text-action" @tap="historyOpen = true">查看轮次</button></view><text class="history-note">{{ rounds.length ? `${rounds.length} 轮记录 · 已完成 ${completed} 轮 · 自评记录` : '还没有作答轮次，完成后会留在这里。' }}</text></view>
+        <view v-if="practices.length" class="practice-history"><view class="section-head"><text class="section-label">练习记录</text><button v-if="rounds.length" class="quiet text-action" @tap="historyOpen = true">查看轮次</button></view><text class="history-note">{{ rounds.length ? `${rounds.length} 轮记录 · 已完成 ${completed} 轮 · 作答记录` : '还没有作答轮次，完成后会留在这里。' }}</text></view>
         <text class="review-note">复习状态由你手动确认，阅读或做对一次不会自动标记。</text>
         <view class="footer-links"><button class="quiet back-chat" @tap="openChat">回到原对话<LumaIcon name="arrow-diagonal" :size="13" /></button><button v-if="!item.removedAt" class="quiet remove" :disabled="busy" @tap="remove">移除收藏</button></view>
       </view>

@@ -1,7 +1,7 @@
 {
   "name": "Luma",
   "appid": "",
-  "description": "Luma 学生版：拍题求助、启发式答疑、图文讲义、同类练习与错题本",
+  "description": "Luma 学生版：拍题求助、启发式答疑、图文讲义、同类练习与题集",
   "versionName": "0.1.0",
   "versionCode": "100",
   "transformPx": false,

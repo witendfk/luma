@@ -67,7 +67,7 @@ test('原文读取有独立预算及续读位置，不把片段标成已完整�
 });
 test('历史搜索索引不满足回读；完整原文或明确澄清才解除门槛', () => {
   assert.equal(initialReadback('我之前没有学过绝对值', 'new'), undefined);
-  const frame: TaskFrame = { kind: 'chat', goals: [], readback: initialReadback('前面第二种方法是什么', 'trigger') };
+  const frame: TaskFrame = { kind: 'chat', goals: [], readback: pendingReadback('trigger') };
   observeReadback(frame, [{ toolName: 'readLearningContext', value: { ok: true, mode: 'search', hits: [{ id: 'm' }] } }]);
   assert.equal(frame.readback!.status, 'pending');
   assert.equal(validateReadback(frame, { disposition: 'finish', text: '我猜是配方' })!.ok, false);
@@ -75,12 +75,12 @@ test('历史搜索索引不满足回读；完整原文或明确澄清才解除�
   assert.equal(frame.readback!.status, 'pending');
   observeReadback(frame, [{ toolName: 'readLearningContext', value: { ok: true, messages: [{ id: 'm', text: '原文', complete: true }] } }]);
   assert.equal(frame.readback!.status, 'read');
-  const absent: TaskFrame = { kind: 'chat', goals: [], readback: initialReadback('前面那个方法', 't') };
+  const absent: TaskFrame = { kind: 'chat', goals: [], readback: pendingReadback('t') };
   assert.equal(validateReadback(absent, { disposition: 'wait_user', text: '你指图像法还是配方法？', clarification: { reason: 'history_ambiguous', question: '你指图像法还是配方法？' } }), null);
   assert.equal(absent.readback!.status, 'clarified');
 });
 test('续读必须连续，题干更正不能被普通历史读取解除', () => {
-  const frame: TaskFrame = { kind: 'chat', goals: [], readback: initialReadback('前面的要求', 't') };
+  const frame: TaskFrame = { kind: 'chat', goals: [], readback: pendingReadback('t') };
   const send = (offset: number, text: string, complete: boolean) => observeReadback(frame, [{ toolName: 'readLearningContext', value: { ok: true, messages: [{ id: 'm', offset, text, complete }] } }]);
   send(3, '尾部', true); assert.equal(frame.readback!.status, 'pending');
   send(0, 'abc', false); assert.equal(frame.readback!.status, 'pending');
@@ -149,13 +149,13 @@ test('只报告看过讲解不触发历史回读往返，真正的历史指代�
   for (const text of ['刚才看过讲解了，想换一道没讲过的新题来验证', '之前已经看完这份讲义了，先不做正式练习', '上次读过解析，想独立试一试']) {
     assert.equal(initialReadback(text, 'new'), undefined, text);
   }
-  for (const text of ['刚才看过讲解了，但之前第二种方法是什么', '刚才讲解里的条件是不是x大于0', '根据之前的方法做一道新题']) assert.equal(initialReadback(text, 'new')?.status, 'pending');
+  for (const text of ['刚才看过讲解了，但之前第二种方法是什么', '刚才讲解里的条件是不是x大于0', '根据之前的方法做一道新题']) assert.equal(initialReadback(text, 'new'), undefined);
 });
 
 test('一般跨对话接续使用已经读取的匹配路线，不重搜空会话；具体原话/条件仍待回读', () => {
   const records = [{sourceRouteId:'old-route',goal:'比较二次函数闭区间端点到对称轴的距离',nodes:[{objective:'根据距离判断最大值端点'}]}];
   const text='继续学闭区间最值，接着上次比较端点到对称轴距离的方法，给我一道新题。';
-  const make = (input:string):TaskFrame => ({kind:'chat',goals:[],guidanceFirst:true,readback:initialReadback(input,'u')});
+  const make = (input:string):TaskFrame => ({kind:'chat',goals:[],guidanceFirst:true,readback:pendingReadback('u')});
   const frame=make(text); observePriorLearning(frame,text,records);
   assert.equal(frame.readback?.status,'read'); assert.deepEqual(frame.readback?.sourceRouteIds,['old-route']);
   assert.equal(validateReadback(frame,{disposition:'wait_user',text:'用比较距离的方法试一道新题。'}),null);
@@ -184,8 +184,18 @@ test('当前解释的方位词不跨句触发历史回查，真实方法来源�
     '先处理前面的减号。之前第二种方法是什么？',
   ]) {
     const actual = initialReadback(text, 'u');
-    assert.equal(Boolean(actual), text.includes('之前第二种方法'));
+    assert.equal(actual, undefined);
   }
-  assert.equal(initialReadback('前面第二种方法是什么', 'u')?.status, 'pending');
-  assert.equal(initialReadback('根据之前的方法继续', 'u')?.status, 'pending');
+  assert.equal(initialReadback('前面第二种方法是什么', 'u'), undefined);
+  assert.equal(initialReadback('根据之前的方法继续', 'u'), undefined);
+});
+
+function pendingReadback(id: string): NonNullable<TaskFrame['readback']> {
+  return {reason:'history_reference',status:'pending',triggerMessageId:id,sourceMessageIds:[],candidateMessageIds:[],ranges:{}};
+}
+
+test('提到刚才的新题不触发强制回读或禁止交付新题', () => {
+  for (const text of ['刚才说的新题还没有看到，题目是什么？', '刚才的题还没给出来', '继续之前的方法']) {
+    assert.equal(initialReadback(text, 'current'), undefined);
+  }
 });

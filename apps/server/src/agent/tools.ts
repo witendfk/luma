@@ -1,4 +1,5 @@
 import { AnswerUnderstanding } from './answer-clarification';
+import { PracticeFeedback, CollectionOffer, PracticeCollectionOffers, CollectionRequest, PracticeClosure } from './practice-feedback';
 import { z } from 'zod';
 import { tool, type ToolSet } from 'ai';
 import { TeachingUpdate } from './teaching-state';
@@ -92,6 +93,9 @@ export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSe
   };
   if (planning) set.planTurn = tool({ description: '仅确需先读取数据或工具时独立规划；普通教学直接respond并带plan，正文先流式输出。', inputSchema: turnPlanSchema });
   for (const def of toolDefinitions) {
+    // Before a plan exists only reads are valid. Exposing material tools here
+    // invites a provider to skip the authorization and scope decision.
+    if (planning && def.kind === 'job') continue;
     if (allowedTools && !allowedTools.includes(def.name)) continue;
     set[def.name] = tool({ description: def.description, inputSchema: def.inputSchema });
   }
@@ -100,6 +104,11 @@ export function nativeToolSet(planning = false, allowedTools?: string[]): ToolSe
 
 /** 控制工具同样注册到模型；由驱动器提交，不交给业务执行器。 */
 export const respondSchema = z.object({
+  practiceClosure: PracticeClosure.optional().describe('仅在practiceClosureContext已提供待确认收尾时使用。学生明确同意结束填confirm，要求继续讨论填continue；studentQuote逐字引用本轮原话。含糊或新提问不默认同意。confirm时同次正文简短总结并按可收藏候选邀请，不增加模型调用。'),
+  practiceFeedback: PracticeFeedback.optional().describe('当前练习题的作答反馈，与主回复同次判断。只针对focused.attempt当前题及真实草稿/后续作答，evidence逐字引用作答。正确须理由充分，部分正确保留正确步骤；有歧义用unclear并先问清楚。不据自评判掌握。'),
+  collectionOffer: CollectionOffer.optional().describe('此前不会或卡住的具体题，经过引导理解且本段自然收束时可建议收藏，reason说明本题值得回看的原因。不是已收藏，不每轮邀请、不在尚未解决或拒绝后重复邀请。'),
+  collectionOffers: PracticeCollectionOffers.optional().describe('练习收尾时，对practiceWrapUp.questions中canOfferCollection=true的题逐一说明值得收藏的原因；exerciseId引用真实题目ID。没有候选就不填，不自动收藏。'),
+  collectionRequest: CollectionRequest.optional().describe('学生本轮明确要求收藏某题，且目标已明确时提交：studentQuote逐字引用本轮请求，key引用collectionTargets中的真实key。程序展示真实题干和确认收藏按钮，点击才保存。指代有歧义先询问是哪题，不填此字段；不能声称已经收藏。显式请求不受此前邀请或是否答对限制。'),
   understanding: AnswerUnderstanding.optional(),
   learningFocusNodeId: z.string().min(1).optional().describe('可选：本条回复讨论的节点ID。默认由程序按当前题目/评价操作确定；不是评价后的下一学习节点。切换教学主题用learning.node.action=learn，不把未独立验证的节点标为通过。'),
   reasoningSummary: z.string().trim().min(1).max(1800).optional()
@@ -108,7 +117,7 @@ export const respondSchema = z.object({
   content: TeachingReply.describe('有序教学内容块。paragraph中的数学变量、下标、表达式须用$...$包住的LaTeX；长等式/分式推导用formula块，text仅填裸LaTeX，不带$、$$或代码围栏；分式用\\frac、下标用_。不得把学生普通键盘写法直接当助手最终排版。不填HTML或JSON字符串。'),
   refs: z.array(z.unknown()).optional(),
   diagramRefs: z.array(z.object({ artifactId: z.string().min(1), artifactVersion: z.number().int().positive(), sectionId: z.string().min(1) }).strict()).max(2).optional().describe('正文引用已发布图时携带其真实讲义/版本/段落。程序会把该图放在本条回复下方，不重新生图。图未发布不能引用或说看图。'),
-  plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。先输出content再填plan，不另调一次模型做规划。'),
+  plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。明确要看图时，文字描述不能代替图片：填写diagramSupport及有学生原话来源、当前卡点target的lesson目标，由程序后台创建任务。先输出content再填plan，不另调一次模型做规划。'),
   teaching: TeachingUpdate.optional(),
   learning: LearningUpdate.optional().describe('本轮plan.learningIntent=start时必须在此提交action=create；短验证放initialCheck，不能只在正文承诺。连续伴学时保存有来源的路线/短验证候选。只能引用学习数据中实际ID与版本；普通短问答不强制建路线。'),
   summaryOffer: KnowledgeRecap.optional().describe('围绕已通过知识点又有新的学习收获，且本段问答自然收束时，先在content简短总结当前掌握情况，再提交手记邀请。studentQuote引用本轮原话；不按轮数触发、不每轮催促，不表示学生同意生成。没有新收获时省略。'),

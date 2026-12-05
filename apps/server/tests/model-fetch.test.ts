@@ -79,6 +79,10 @@ test('模型专用 fetch 复用代理且保留流、请求头和取消信号，�
     const glmRequest = JSON.stringify({ model: 'glm-5.4', stream: true, tools: [{ type: 'function' }] });
     await fetch('https://open.bigmodel.cn/api/paas/v4/chat/completions', { method: 'POST', body: glmRequest });
     assert.equal(JSON.parse(received.init.body).tool_stream, true);
+    const noteRequest = { model: 'glm-5.4', tools: [{ type:'function', function:{name:'submitKnowledgeNote'} }] };
+    await fetch('https://model.example/v1/chat/completions', { method:'POST', body:JSON.stringify(noteRequest) });
+    assert.deepEqual(JSON.parse(received.init.body).thinking, { type:'disabled' }, '知识整理直接输出内容，不消耗长推理');
+    assert.equal(JSON.parse(received.init.body).tool_choice.function.name, 'submitKnowledgeNote');
     assert.equal(JSON.parse(received.init.body).reasoning_effort, undefined);
     const configured = { model: 'glm-5.4', stream: true, tools: [{}], reasoning_effort: 'medium' };
     await fetch('https://model.example/v1/chat/completions', { method: 'POST', body: JSON.stringify(configured) });

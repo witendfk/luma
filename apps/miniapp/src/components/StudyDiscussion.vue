@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import LumaIcon from './LumaIcon.vue';
+import { studyPreview } from '@/utils/study-content';
 import MessageBubble from './MessageBubble.vue';
 import AttachmentStrip from './AttachmentStrip.vue';
 import { useStudyPreviewStore } from '@/stores/study-preview';
@@ -30,7 +31,7 @@ function send(): void {
   <view class="discussion" :style="{ height: Math.max(260, pageHeight - keyboard) + 'px' }">
     <view class="header"><button class="control" @tap="back()"><LumaIcon name="chevron-left" :size="17" />{{ backLabel }}</button><text>继续想一想</text><button class="control end" @tap="back(true)">结束追问</button></view>
     <view class="preview-label">交互预览 · 示例回复 · 不请求模型或写入正式对话</view>
-    <view v-if="study.focus" class="focus-card"><button class="control focus-toggle" @tap="expanded = !expanded"><view class="focus-copy"><text class="focus-label">{{ study.focus.kind === 'exercise' ? '正在问这道题' : '正在问这一段' }}</text><text class="focus-heading">{{ study.focus.heading }}</text></view><LumaIcon :name="expanded ? 'chevron-up' : 'chevron-down'" :size="14" /></button><text v-if="expanded" class="focus-source">{{ source }}</text></view>
+    <view v-if="study.focus" class="focus-card"><button class="control focus-toggle" @tap="expanded = !expanded"><view class="focus-copy"><text class="focus-label">{{ study.focus.kind === 'exercise' ? '正在问这道题' : '正在问这一段' }}</text><text class="focus-heading">{{ studyPreview(study.focus.heading) }}</text></view><LumaIcon :name="expanded ? 'chevron-up' : 'chevron-down'" :size="14" /></button><text v-if="expanded" class="focus-source">{{ source }}</text></view>
     <scroll-view class="thread-scroll" scroll-y :scroll-into-view="scrollTarget">
       <view class="thread"><view v-if="!study.messages.length" class="opening"><text class="emblem">✳</text><text>从没想通的那一步开始。</text><text class="opening-note">问题已带上{{ study.focus?.kind === 'exercise' ? '当前题目' : '讲解段落' }}，可以改一改再发送。</text></view><view v-if="focusAnswer?.text || focusAnswer?.images?.length" class="answer-context"><text class="focus-label">这题的作答草稿</text><text v-if="focusAnswer.text" class="answer-text">{{ focusAnswer.text }}</text><AttachmentStrip :images="focusAnswer.images ?? []" readonly /></view><MessageBubble v-for="message in study.messages" :key="message.id" :role="message.role" :text="message.text" /><view id="preview-thread-end" class="thread-end" /></view>
     </scroll-view>

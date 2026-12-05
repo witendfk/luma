@@ -26,11 +26,11 @@
     },
     {
       "path": "pages/notebook/index",
-      "style": { "navigationBarTitleText": "错题本", "disableScroll": true }
+      "style": { "navigationBarTitleText": "题集", "disableScroll": true }
     },
     {
       "path": "pages/notebook/detail",
-      "style": { "navigationBarTitleText": "错题详情", "disableScroll": true }
+      "style": { "navigationBarTitleText": "题目详情", "disableScroll": true }
     },
     {
       "path": "pages/archived/index",
@@ -59,7 +59,7 @@
       },
       {
         "pagePath": "pages/notebook/index",
-        "text": "错题本",
+        "text": "题集",
         "iconPath": "static/tab/book.png",
         "selectedIconPath": "static/tab/book-on.png"
       }

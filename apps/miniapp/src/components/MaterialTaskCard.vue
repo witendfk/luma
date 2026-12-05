@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { MaterialTaskView } from '@luma/shared';
 import LumaIcon from './LumaIcon.vue';
+import { studyPreview } from '@/utils/study-content';
 const props = defineProps<{ task: MaterialTaskView; busy?: boolean; retrying?: boolean; canStop?: boolean }>();
 defineEmits<{ open: []; retry: []; stop: [] }>();
 const pending = computed(() => ['queued', 'running'].includes(props.task.status));
@@ -26,10 +27,10 @@ const state = computed(() => props.task.historical ? '历史版本' : ({ queued:
     </view>
     <view v-if="pending" class="loading-preview" aria-hidden="true"><view class="preview-line long" /><view class="preview-line" /><view class="preview-line short" /></view>
     <text v-if="pending" class="loading-hint">你可以继续提问，完成后会在这里显示</text>
-    <button v-else-if="readable" class="material-main" :aria-label="`查看${kind}：${task.title}`" @tap="$emit('open')">
+    <button v-else-if="readable" class="material-main" :aria-label="`查看${kind}：${studyPreview(task.title)}`" @tap="$emit('open')">
       <view class="material-meta"><text>{{ kind }}</text><text class="material-state">{{ state }}</text></view>
-      <text class="material-title">{{ task.title }}</text>
-      <text v-if="task.summary && readable" class="material-summary">{{ task.summary }}</text>
+      <text class="material-title">{{ studyPreview(task.title) }}</text>
+      <text v-if="task.summary && readable" class="material-summary">{{ studyPreview(task.summary) }}</text>
       <view v-if="readable" class="material-entry"><text>{{ task.type === 'lesson' ? '查看讲解' : task.type === 'summary_card' ? '查看手记' : '查看练习' }}</text><LumaIcon name="arrow-diagonal" :size="13" /></view>
     </button>
     <view v-else class="material-status"><text>{{ kind }}</text><text class="material-state">{{ state }}</text></view>

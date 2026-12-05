@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
 import { MockLanguageModelV2, convertArrayToReadableStream } from 'ai/test';
-import { modelInputTokens, modelContextWindow, ModelContextError, assertContextWindow, validateOutputReserve } from '../src/lib/model-context';
+import { modelInputTokens, modelContextWindow, ModelContextError, assertContextWindow, validateOutputReserve, availableMaterialOutput } from '../src/lib/model-context';
 import { nextAgentStep, generateJson, nativeTool, summarizeContext } from '../src/lib/model';
 import { budgetContext } from '../src/agent/context';
 
@@ -12,6 +12,12 @@ Object.assign(process.env, { DATABASE_URL: 'postgresql://unused:unused@localhost
 delete process.env.OPENAI_BASE_URL;
 
 const config = { MODEL_CONTEXT_TOKENS: 64000, CONTEXT_INPUT_TOKENS: 300000, LONG_TASK_CONTEXT_INPUT_TOKENS: 1000000 };
+test('知识卡输出额度由模型容量与剩余上下文决定，没有固定一万token上限', () => {
+  assert.equal(availableMaterialOutput(5000, 1000000, { MODEL_MAX_OUTPUT_TOKENS: 128000 }), 128000);
+  assert.equal(availableMaterialOutput(55000, 64000, { MODEL_MAX_OUTPUT_TOKENS: 128000 }), 9000);
+  assert.equal(availableMaterialOutput(5000, 64000, {}), 59000);
+  assert.throws(() => availableMaterialOutput(64000, 64000, {}), ModelContextError);
+});
 function generatingModel() {
   return new MockLanguageModelV2({ doGenerate: async () => ({
     content: [{ type: 'text', text: '{"ok":true}' }], finishReason: 'stop',
