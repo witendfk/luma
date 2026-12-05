@@ -118,6 +118,11 @@ export const LearningCompletedEvent = z.object({
   routeId: z.string(), nodeId: z.string(), objective: z.string(), routeCompleted: z.boolean(),
   /** Legacy completions may already have a task; new completions only offer an entry. */
   jobId: z.string().optional(),
+  /** Later learning recap for the same knowledge point; never replay confetti. */
+  recap: z.boolean().optional(),
+  coverageHash: z.string().optional(),
+  sourceMessageIds: z.array(z.string()).max(24).optional(),
+  evaluationIds: z.array(z.string()).max(100).optional(),
 });
 export type LearningCompletedEvent = z.infer<typeof LearningCompletedEvent>;
 

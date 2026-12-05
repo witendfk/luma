@@ -4,6 +4,11 @@ import type { TurnPolicy } from './policy';
 import type { TaskFrame } from './types';
 
 const Key = z.string().trim().min(1).max(40);
+export const KnowledgeRecap = z.object({
+  nodeId: z.string().min(1).optional().describe('多知识点时指定本次总结对应的真实节点；只有一个知识点时由服务端定位'),
+  studentQuote: z.string().trim().min(1).max(1200),
+  sourceMessageIds: z.array(z.string().min(1)).max(12).optional().describe('可选：同知识点此前补充理解/纠正的真实消息ID；程序自动包含该知识点作答历史和本轮消息。不要引用其他知识点或无关聊天'),
+}).strict();
 export const PassCriteria = z.array(z.object({
   id: Key, description: z.string().trim().min(4).max(300), requiresIndependent: z.boolean().default(true),
 }).strict()).min(1).max(4).superRefine((rows, ctx) => {
@@ -42,7 +47,7 @@ export const LearningUpdate = z.discriminatedUnion('action', [
     node: z.object({ id: z.string().min(1), action: z.enum(['learn', 'skip', 'revisit']) }).optional(),
     check: z.discriminatedUnion('action', [
       CheckTask.extend({ action: z.literal('issue'), nodeId: z.string().min(1) }),
-      CheckTask.extend({ action: z.literal('replace'), nodeId: z.string().min(1), previousCheckId: z.string().min(1), studentQuote: z.string().min(1) }),
+      CheckTask.extend({ action: z.literal('replace'), nodeId: z.string().min(1), previousCheckId: z.string().min(1).optional(), studentQuote: z.string().min(1) }),
       z.object({ action: z.literal('resume'), checkId: z.string().min(1), studentQuote: z.string().min(1) }).strict(),
       CheckEvaluation.extend({ action: z.literal('evaluate') }),
     ]).optional(),

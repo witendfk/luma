@@ -121,6 +121,15 @@ const status = computed(() => !store.subject?.confirmedAt ? (isKnowledge.value ?
 const ready = computed(() => !store.reconnecting && !store.needsReconnect && Boolean(store.subject?.confirmedAt) && !store.generating && !store.waitingJob && !store.confirmingSubject && !store.editingSubject);
 const lesson = computed(() => store.artifacts.find((item) => item.subjectRevisionId === store.subject?.id && item.type === 'lesson' && item.publishStatus === 'published'));
 const cardsByMessage = computed(() => materialTaskAnchors(store.messages, store.materialTasks));
+const latestNoteOffers = computed(() => {
+  const ids: Record<string, string> = {};
+  for (const m of store.messages) if (m.completion) ids[m.completion.nodeId] = m.completion.id;
+  return ids;
+});
+async function generateSummary(completion: import('@luma/shared').LearningCompletedEvent): Promise<void> {
+  await store.generateSummary(completion);
+  if (!store.summaryErrors[completion.id]) scrollToEnd();
+}
 const targetTask = computed(() => store.materialTasks.find((task) => task.jobId === targetJobId.value));
 const unanchoredTarget = computed(() => targetTask.value && !Object.values(cardsByMessage.value).some((tasks) => tasks.some((task) => task.id === targetTask.value!.id)) ? targetTask.value : null);
 function focusMaterial(): void {
@@ -195,7 +204,7 @@ function onThreadScroll(event: { detail: { scrollTop: number; scrollHeight: numb
   }).exec();
 }
 // 前插的更早消息不算新回复：文本只从已加载的更早消息之后算起，前插不会触发跟底或“查看新回复”。
-watch(() => store.messages.slice(store.olderCount).map((message) => (message.reasoningSummary ?? '') + message.text).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
+watch(() => store.messages.slice(store.olderCount).map((message) => (message.reasoningSummary ?? '') + message.text + (message.completion?.id ?? '')).join('') + store.materialTasks.map((t) => t.id + t.status + t.step).join('') + store.subject?.version + Boolean(store.subject?.confirmedAt), () => {
   if (followOutput.value) scheduleScrollToEnd(); else newOutput.value = true;
 });
 // 回到顶部时加载更早的一页。前插会把正在看的内容往下推：还在顶部就锚回前插前的第一条；等待期间已经滚远的保持原位（50 与 scroll-view 默认 upper-threshold 一致）。
@@ -454,9 +463,9 @@ function simulate(): void {
           <MessageBubble :role="msg.role" :text="msg.text" :reasoning-summary="msg.reasoningSummary" :reply="msg.reply" :diagrams="msg.diagrams" :incomplete="msg.incomplete" :streaming="store.generating && msg.runId === store.currentRunId" />
           <LearningCompletion v-if="msg.completion" :completion="msg.completion" :celebrate="store.completedLearning?.id === msg.completion.id"
             :has-task="store.materialTasks.some(t => t.type === 'summary_card' && t.runId === msg.completion?.runId)"
-            :disabled="msg.completion.subjectRevisionId !== store.subject?.id"
+            :disabled="msg.completion.subjectRevisionId !== store.subject?.id || latestNoteOffers[msg.completion.nodeId] !== msg.completion.id || store.learningRoute?.nodes.find(n => n.id === msg.completion?.nodeId)?.status !== 'checked'"
             :requesting="store.requestingSummaryId === msg.completion.id" :error="store.summaryErrors[msg.completion.id]"
-            @generate="store.generateSummary(msg.completion)" />
+            @generate="generateSummary(msg.completion)" />
           <view v-for="task in cardsByMessage[msg.id] || []" :id="`material-${task.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`" :key="task.id"><MaterialTaskCard :task="task" :busy="store.generating || store.waitingJob" :retrying="task.jobId === store.retryingJobId" :can-stop="!task.historical && store.waitingJob" @open="openTask(task)" @retry="retryTask(task)" @stop="onStop" /></view>
         </view>
         <view v-if="unanchoredTarget" :id="`material-${unanchoredTarget.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`"><MaterialTaskCard :task="unanchoredTarget" :busy="store.generating || store.waitingJob" :retrying="unanchoredTarget.jobId === store.retryingJobId" @open="openTask(unanchoredTarget)" @retry="retryTask(unanchoredTarget)" /></view>

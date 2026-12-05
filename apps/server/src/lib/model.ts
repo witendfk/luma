@@ -44,6 +44,11 @@ export function parseReplyRecords(raw: unknown) {
   let learningIncomplete = false;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return { candidate, warnings, learningIncomplete };
   const value = { ...candidate } as Record<string, unknown>;
+  if (value.summaryOffer !== undefined) {
+    const parsed = respondSchema.shape.summaryOffer.safeParse(value.summaryOffer);
+    if (parsed.success) value.summaryOffer = parsed.data;
+    else { delete value.summaryOffer; warnings.push('summaryOffer: invalid optional invitation'); }
+  }
   if (value.teaching !== undefined) {
     let teaching = value.teaching;
     if (teaching && typeof teaching === 'object' && !Array.isArray(teaching)) {
@@ -107,7 +112,7 @@ export interface ModelStepTiming {
 
 export type AgentStep =
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; summaryOffer?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeRecap>; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'issue'; code: string; retryable: boolean; message: string; rejectedCalls?: ToolCall[]; usage?: TokenUsage };
 
@@ -453,7 +458,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
     } else if (streamed && text !== streamed) await reset();
     if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
-    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, summaryOffer: input.summaryOffer, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');

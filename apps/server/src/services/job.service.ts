@@ -9,6 +9,7 @@ import { db } from '../lib/db';
 import { ApiError, studentFailureMessage, invalidFormat, notFound, conversationBusy, revisionConflict } from '../lib/errors';
 import { presentDiagram } from '../lib/teaching-graphic';
 import { taskFrameFrom } from '../agent/types';
+import { canRetrySummaryFailure } from '../jobs/summary-card-contract';
 
 /** 重试链深度上限：每重试一次就是一次模型调用，到顶后只能重新生成 */
 export const MAX_RETRY_DEPTH = 5;
@@ -61,7 +62,7 @@ export const jobService = {
         ? {
             code: error.code ?? 'INTERNAL',
             message: studentFailureMessage(error.code, error.message),
-            retryable: error.retryable === true || (job.type === 'summary_card' && error.code === 'MODEL_UNAVAILABLE'),
+            retryable: error.retryable === true || canRetrySummaryFailure(job.type, error, job.payload),
           }
         : null,
     };
@@ -76,7 +77,7 @@ export const jobService = {
     if (job.status !== 'failed') throw invalidFormat('仅失败的任务可以重试');
     const failure = job.error as { retryable?: boolean; code?: string; message?: string } | null;
     if (failure?.code === 'MODEL_QUOTA') throw new ApiError(ErrorCode.MODEL_QUOTA, studentFailureMessage(failure.code, failure.message), 429, false);
-    if (!failure?.retryable && !(job.type === 'summary_card' && failure?.code === 'MODEL_UNAVAILABLE')) throw invalidFormat('该任务需要修正配置或输入后再生成');
+    if (!failure?.retryable && !canRetrySummaryFailure(job.type, failure, job.payload)) throw invalidFormat('该任务需要修正配置或输入后再生成');
     await assertRetryWithinDepth(db, job);
 
     const newJob = await db.$transaction(async (tx) => {

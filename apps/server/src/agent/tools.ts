@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { tool, type ToolSet } from 'ai';
 import { TeachingUpdate } from './teaching-state';
 import { TeachingReply } from '@luma/shared';
-import { LearningAssistance, LearningUpdate } from './learning-contracts';
+import { KnowledgeRecap, LearningAssistance, LearningUpdate } from './learning-contracts';
 import { DiagramSupport } from './graphic-support';
 
 /**
@@ -111,6 +111,7 @@ export const respondSchema = z.object({
   plan: z.lazy(() => turnPlanSchema).optional().describe('同次调用的决策元数据；首次分类、学生要求图文/练习/完整解析或明确更正题干时填写。先输出content再填plan，不另调一次模型做规划。'),
   teaching: TeachingUpdate.optional(),
   learning: LearningUpdate.optional().describe('本轮plan.learningIntent=start时必须在此提交action=create；短验证放initialCheck，不能只在正文承诺。连续伴学时保存有来源的路线/短验证候选。只能引用学习数据中实际ID与版本；普通短问答不强制建路线。'),
+  summaryOffer: KnowledgeRecap.optional().describe('围绕已通过知识点又有新的学习收获，且本段问答自然收束时，先在content简短总结当前掌握情况，再提交手记邀请。studentQuote引用本轮原话；不按轮数触发、不每轮催促，不表示学生同意生成。没有新收获时省略。'),
   assistance: LearningAssistance.optional().describe('本次针对待回答短验证提供的帮助：none/hint/explanation/solution。遗漏按explanation保守记录。'),
   lessonOffer: z.object({ target: z.string().trim().min(1).max(500), question: z.string().trim().min(1).max(300) }).optional()
     .describe('仅当建议学生选择图文时填写；question须逐字出现在正文并以wait_user等待。不是生成指令，学生可拒绝。'),

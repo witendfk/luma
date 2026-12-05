@@ -93,7 +93,7 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
     await turn('把它换一下就一样了', { understanding: { status: 'needs_clarification', reason: 'answer_ambiguous', quote: '它', question: '你说的“它”指什么？' }, learning: null }, '你说的“它”指什么？');
     assert.equal((await route()).version, beforeClarification, '澄清不得偷偷判错、通过或污染帮助记录');
     await turn('换一题', { replyIntent: 'new_exercise', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
-      check: { action: 'replace', nodeId, previousCheckId: a, studentQuote: '换一题', ...task('判断m(x)=x²+x的奇偶性，并说明理由。') } } }, '好，试试这道。');
+      check: { action: 'replace', nodeId, studentQuote: '换一题', ...task('判断m(x)=x²+x的奇偶性，并说明理由。') } } }, '好，试试这道。');
     state = await route();
     const b = state.nodes[0]!.check!.id;
     assert.notEqual(a, b);
@@ -310,6 +310,107 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
       assert.equal((solution.run.taskFrame as any).solutionRequested, true);
       assert.equal(solution.events.some(e => e.type === 'learning.completed'), false);
       assert.equal((await route()).nodes[0]!.status, 'skipped');
+    });
+
+    await t.test('AC-27/28 完成后说再来一道，不要求模型或学生补节点回访操作', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '练一下奇偶性', subjectType: 'question' });
+      await turn('练一下奇偶性', { plan: plan('start'), learning: { action: 'create', goal: '用定义判断奇偶性', goalQuote: '练一下奇偶性',
+        nodes: [{ key: 'parity', objective: '用定义判断奇偶性', criteria }], initialCheck: { nodeKey: 'parity', ...task('判断t(x)=x³的奇偶性。') } } }, '试试这道。');
+      let state = await route();
+      const nodeId = state.nodes[0]!.id, previousCheckId = state.nodes[0]!.check!.id;
+      await turn('定义域是所有实数，代入相反数整体变号，所以是奇函数', { replyIntent: 'assessment', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'evaluate', checkId: previousCheckId, evaluation: 'pass', criteriaResults: [evidence('domain', '定义域是所有实数'), evidence('parity', '整体变号，所以是奇函数')] } } }, '判断正确。');
+      state = await route();
+      assert.equal(state.currentNodeId, null);
+      const next = await turn('再来一道', { replyIntent: 'new_exercise', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'issue', nodeId, ...task('判断u(x)=x/(x²+1)的奇偶性。') } } }, '试试不同形式的函数。');
+      state = await route();
+      assert.equal(state.currentNodeId, nodeId);
+      assert.notEqual(state.nodes[0]!.check!.id, previousCheckId);
+      assert.ok(textOf(next.message.content).includes('判断u(x)='), '本轮直接交付已保存题目，不要求再问');
+      assert.equal(await db.learningCheckEvaluation.count({ where: { checkId: previousCheckId, evaluation: 'pass' } }), 1, '旧通过证据保留');
+      assert.notEqual(state.nodes[0]!.status, 'checked', '旧题通过不代表新题通过');
+    });
+
+    await t.test('AC-22 多轮收获仍归属同一知识点；不点击不生成，新总结在最新回复邀请', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '练一下奇偶性', subjectType: 'question' });
+      await turn('练一下奇偶性', { plan: plan('start'), learning: { action: 'create', goal: '用定义判断奇偶性', goalQuote: '练一下奇偶性',
+        nodes: [{ key: 'parity', objective: '用定义判断奇偶性', criteria }], initialCheck: { nodeKey: 'parity', ...task('判断a(x)=x³的奇偶性。') } } }, '试试这道。');
+      let state = await route();
+      const nodeId = state.nodes[0]!.id, firstCheck = state.nodes[0]!.check!.id;
+      const first = await turn('定义域是所有实数，整体变号，所以是奇函数', { replyIntent: 'assessment', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'evaluate', checkId: firstCheck, evaluation: 'pass', criteriaResults: [evidence('domain', '定义域是所有实数'), evidence('parity', '整体变号，所以是奇函数')] } } }, '你已经能用定义说明奇函数。');
+      const firstOffer = (first.message.content as any).learningCompletion;
+      assert.ok(firstOffer && !firstOffer.recap, '首次完成保留庆祝及可选入口');
+      const followup = await turn('我想再看看偶函数的区别', { learning: null, assistance: 'none' }, '偶函数代入相反数后保持原值。');
+      await turn('顺便问下今天的天气', { learning: null, assistance: 'none' }, '我无法查看实时天气。');
+      assert.equal((await db.generationJob.count({ where: { conversationId: conversation.id } })), 0);
+      state = await route();
+      await turn('再来一道', { replyIntent: 'new_exercise', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'issue', nodeId, ...task('判断b(x)=x²的奇偶性。') } } }, '试试另一种关系。');
+      state = await route();
+      assert.deepEqual(state.nodes[0]!.check!.id === firstCheck, false);
+      const second = await turn('定义域还是所有实数，平方不变所以值不变，是偶函数', { replyIntent: 'assessment',
+        summaryOffer: { studentQuote: '是偶函数', sourceMessageIds: [followup.started.run.userMessageId, followup.message.id] },
+        learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'evaluate', checkId: state.nodes[0]!.check!.id, evaluation: 'pass', criteriaResults: [evidence('domain', '定义域还是所有实数'), evidence('parity', '平方不变所以值不变，是偶函数')] } } },
+        '这几轮你已能先看对称定义域，再区分整体变号和保持原值。');
+      const recap = (second.message.content as any).learningCompletion;
+      assert.ok(recap?.recap, '再次完成后在本轮提供多轮总结邀请，不复用旧恭喜卡');
+      assert.equal(recap.nodeId, firstOffer.nodeId, '知识点与考察条件不随对话轮数改变');
+      assert.notEqual(recap.id, firstOffer.id);
+      assert.equal(recap.runId, second.run.id);
+      assert.deepEqual((await db.learningRouteNode.findUniqueOrThrow({ where: { id: nodeId } })).passCriteria, criteria, '知识点考察标准保持原样');
+      assert.equal((await db.generationJob.count({ where: { conversationId: conversation.id } })), 0);
+      const thanks = await turn('谢谢，明天再练', { learning: null, assistance: 'none' }, '好，下次继续。');
+      assert.equal((thanks.message.content as any).learningCompletion, undefined, '无新增收获不再邀请');
+      const { requestSummaryCard } = await import('../../src/services/summary-card');
+      const requested = await requestSummaryCard(user.id, conversation.id, recap.id);
+      const job = await db.generationJob.findUniqueOrThrow({ where: { id: requested.jobId } });
+      assert.equal(job.runId, second.run.id, '手记卡归属最新邀请');
+      const payload = job.payload as any;
+      assert.equal(payload.evidence.nodeId, nodeId);
+      assert.equal(payload.evidence.learningHistory.length, 2, '来源覆盖同知识点前后学习，不只取最后一题');
+      assert.ok(JSON.stringify(payload.source).includes('我想再看看偶函数的区别'));
+      assert.ok(!JSON.stringify(payload.source).includes('天气'), '同一会话无关聊天不进入知识点手记');
+      assert.ok(!JSON.stringify(payload.source).includes('明天再练'), '邀请快照不悄悄混入后续对话');
+      const { materialTaskAnchors } = await import('@luma/shared');
+      const detail = await conversationService.get(user.id, conversation.id);
+      assert.deepEqual(Object.keys(materialTaskAnchors([{ id: first.message.id, role: 'assistant', runId: first.run.id },
+        { id: second.message.id, role: 'assistant', runId: second.run.id }], detail.materialTasks!)), [second.message.id]);
+      assert.equal((await requestSummaryCard(user.id, conversation.id, recap.id)).jobId, job.id);
+      assert.equal((await db.generationJob.count({ where: { conversationId: conversation.id } })), 1, '同一邀请反复点击不重复生成');
+      assert.equal((await db.message.findUniqueOrThrow({ where: { id: first.message.id } }).then(m => (m.content as any).learningCompletion.id)), firstOffer.id, '历史庆祝记录保留');
+      await db.generationJob.update({ where: { id: job.id }, data: { status: 'failed', error: { code: 'INTERNAL', retryable: false } } });
+      const { jobService } = await import('../../src/services/job.service');
+      assert.equal((await jobService.get(user.id, job.id)).error?.retryable, true, '修复后合法手记快照允许学生从原卡显式恢复');
+      const recovered = await jobService.retry(user.id, job.id);
+      assert.equal(recovered.status, 'queued');
+      assert.equal((await jobService.retry(user.id, job.id)).id, recovered.id);
+      const retry = await db.generationJob.findUniqueOrThrow({ where: { id: recovered.id } });
+      assert.equal(retry.runId, second.run.id);
+      assert.deepEqual(retry.payload, job.payload, '恢复沿用本次知识点快照，不重跑学习评价');
+    });
+
+    await t.test('AC-22 普通追问后的同知识点总结由主回复提出；未掌握/伪来源不能开放手记', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '练一下奇偶性', subjectType: 'question' });
+      await turn('练一下奇偶性', { plan: plan('start'), learning: { action: 'create', goal: '用定义判断奇偶性', goalQuote: '练一下奇偶性',
+        nodes: [{ key: 'parity', objective: '用定义判断奇偶性', criteria }], initialCheck: { nodeKey: 'parity', ...task('判断c(x)=x³的奇偶性。') } } }, '试试这道。');
+      const premature = await turn('我懂了', { learning: null, summaryOffer: { studentQuote: '我懂了' }, assistance: 'none' }, '先说说你的依据。');
+      assert.equal((premature.message.content as any).learningCompletion, undefined);
+      let state = await route();
+      await turn('定义域是所有实数，代入负数整体变号，是奇函数', { replyIntent: 'assessment', learning: { action: 'update', routeId: state.id, expectedVersion: state.version,
+        check: { action: 'evaluate', checkId: state.nodes[0]!.check!.id, evaluation: 'pass', criteriaResults: [evidence('domain', '定义域是所有实数'), evidence('parity', '整体变号，是奇函数')] } } }, '你已正确使用定义。');
+      await turn('定义域是两个分开的区间也可以吗', { learning: null, assistance: 'none' }, '可以，关键是正负数能否成对，连续不是必要条件。');
+      const recap = await turn('所以两边分开也没关系，正负成对就行', { learning: null, assistance: 'none', summaryOffer: { studentQuote: '正负成对就行' } },
+        '对。你已会按定义判断奇偶性，也分清了原点对称和连续区间的区别。');
+      const invitation = (recap.message.content as any).learningCompletion;
+      assert.ok(invitation?.recap);
+      assert.equal(invitation.nodeId, state.nodes[0]!.id);
+      const invalid = await turn('这段思路我已经整理好了', { learning: null, assistance: 'none', summaryOffer: { studentQuote: '这不是学生说过的话' } }, '保留这份思路就好。');
+      assert.equal((invalid.message.content as any).learningCompletion, undefined);
+      assert.equal((await route()).nodes[0]!.status, 'checked');
+      assert.equal(await db.generationJob.count({ where: { conversationId: conversation.id } }), 0);
     });
   } finally {
     await db.conversation.deleteMany({ where: { userId: user.id } });

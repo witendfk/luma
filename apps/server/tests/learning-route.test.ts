@@ -51,7 +51,7 @@ test('换题与返回必须带来源和明确任务，不接受混合评价', ()
   const base = { action: 'update', routeId: 'route', expectedVersion: 1 };
   const replacement = { action: 'replace', nodeId: 'node', previousCheckId: 'old', studentQuote: '换一道题', prompt: '解释新函数的奇偶性。', taskKind: 'explanation', criteria };
   assert.equal(LearningUpdate.safeParse({ ...base, check: replacement }).success, true);
-  assert.equal(LearningUpdate.safeParse({ ...base, check: { ...replacement, previousCheckId: undefined } }).success, false);
+  assert.equal(LearningUpdate.safeParse({ ...base, check: { ...replacement, previousCheckId: undefined } }).success, true);
   assert.equal(LearningUpdate.safeParse({ ...base, check: { action: 'resume', checkId: 'old', studentQuote: '继续上一题' } }).success, true);
   assert.equal(LearningUpdate.safeParse({ ...base, check: { action: 'resume', checkId: 'old', studentQuote: '继续上一题', evaluation: 'pass' } }).success, false);
   const action = { requestId: 'resume-request', routeId: 'route', expectedVersion: 1, action: 'resume_check' };

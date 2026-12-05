@@ -67,7 +67,8 @@ async function main() {
         check: { action: 'evaluate', checkId: secondCheck, evaluation: 'pass', criteriaResults: [{ criterionId: 'ratio', evidenceType: 'reasoning', met: true,
           quote: '横向每增加1，纵向增加4', feedback: '正确解释变化率' }] } } }))!;
       assert.equal(validated2.nodes[0]!.status, 'checked');
-      assert.equal(await recordLearningCompletion(tx, { ...answer2.queueInput, checkId: secondCheck }), null, '再次巩固不重复撒花');
+      const recap = await recordLearningCompletion(tx, { ...answer2.queueInput, checkId: secondCheck });
+      assert.ok(recap?.recap, '再次巩固提供新总结邀请，不重复撒花');
       const requested = await queueRequestedSummary(tx, { userId: user.id, conversationId: convo.id, completionId: completion.id });
       assert.equal(requested.status, 'queued');
       const job = await tx.generationJob.findUniqueOrThrow({ where: { id: requested.jobId } });

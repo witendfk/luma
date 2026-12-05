@@ -221,12 +221,12 @@
 ## 7 知识点手记（B04-S）
 
 - `summary_card`是独立成果/任务。知识点实际作答的pass评价通过已有条件/来源/帮助程度校验后，只在助理消息中持久化`learningCompletion`并发完成事件，不创建任务。学生点击“生成知识手记”后调用`POST /conversations/:id/summary-cards {completionId}`；服务端核验账号、完成消息、Evaluation/Check/Node/Route、当前确认题目版本及焦点后，在会话锁内快照来源和作答证据并创建任务。未点击无任务、无构图调用。旧的自动任务继续读取/重试。
-- 来源固定当前对象版本的安全教学消息，保存已验证知识点目标、check/evaluation ID、本人答案原文及条件结果。模型不得提供任意地址、来源或凭据；总结只覆盖该知识点，不把下一节点待答题写成已学结论。
-- 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，每个通过节点仅允许一次显式生成请求；重复点击返回原任务，再次巩固不自动创建。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
-- `learning.completed`事件包含稳定id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted，不包含jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。显式点击后图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
+- 邀请中由服务端固定sourceMessageIds、evaluationIds与coverageHash；来源限当前对象版本及该知识点的已绑定作答/助手消息；额外同知识点追问由summaryOffer.sourceMessageIds引用实际已读消息，不默认全收单节点会话。安全消息上限24条（学生/助手区分），评价历史上限100条。保存已验证知识点目标、各次check/evaluation ID、本人答案原文及条件结果，不只用最后一题。后续点击只读该邀请快照，不混入之后的对话。模型不得提供任意地址、来源或凭据；总结只覆盖该知识点，不把下一节点待答题写成已学结论。
+- 幂等键`summary:completion:<userId>:<revisionId>:<nodeId>`，作为首次邀请兼容键；后续邀请为该知识点生成:recap:<coverageHash>快照键，同一邀请重复点击返回原任务，新增学习快照允许新任务，任何邀请本身不自动创建任务。来源hash用于追溯，重试链沿用`retry:<jobId>`，原卡归属不变。
+- `learning.completed`事件包含id、runId、subjectRevisionId、routeId/nodeId、objective、routeCompleted；首次邀请使用稳定键，后续recap=true并带覆盖快照引用，不包含新任务jobId。事件与回复保存后才发出；刷新只读持久化完成反馈，不重新庆祝。显式点击后图卡队列独立于主对话，客户端按材料状态只读轮询；不阻止继续输入。
 - 最小任务仅一次教学模型构图调用（复用对话适配层的submitKnowledgeNote原生工具）→本地结构/边界/排版检查及绘图→私有PNG发布。不调用独立图片模型、不追加模型复核或自动修正；失败显式重试，不重跑新自动任务的学习评价。检查点包含engine=knowledge-note-minimal-v1、note、imageKey；无效构图另存candidate及有界diagnostics，仅供服务端诊断，不能当合法note发布；排版失败清除无效构图以供下次显式重试重新生成，存储失败可复用合法构图。发布标记validation=local、reviewed=false，不冒充模型复核通过；旧reviewed=true成果仍可读取。读取成果不返回内部构图和存储键。
 - 成果读取及`GET /artifacts/:id/images/0`校验本人/已发布及有效图片状态（本地校验的新引擎或已复核旧成果），图片private/no-store。独立页支持放大、保存稳定学习对象及返回来源；收藏不是额外生图。图像暂存沿用开发私有目录，部署存储另见B07。
-- 首次完成事件保持稳定；未生成手记而回访重新通过时，点击原入口选择同节点当前有效的最新pass。当前未重新通过则拒绝，已有任务仍复用，不重复庆祝。旧独立图片适配器只保留兼容，当前手记不走专用图片模型。
+- 首次全部通过后完成反馈保持历史稳定。再次有效通过或主回复summaryOffer提出同知识点阶段收束邀请时，产生本轮learningCompletion并带recap=true，当前掌握状态未全部checked或原话/节点来源不符则不开放邀请。recap只表示再次整理，不写新通过记录或重复庆祝；模型同时在content总结当前掌握情况。旧邀请的按钮在有更新时退为历史；新任务runId关联最新邀请，快照级去重。当前未重新通过则拒绝新生成，已有任务仍可查看/原卡恢复。旧独立图片适配器只保留兼容，当前手记不走专用图片模型。
 
 ## 8 伴学学习路线与短验证（T02）
 
@@ -277,7 +277,7 @@ FR-13的最小存储为LearningRoute、LearningRouteNode、LearningCheck、Learn
 
 `learning.update.check.evaluate`可携带`followupCheck: { nodeId, prompt, taskKind, criteria }`，在同一活动运行事务内保存旧任务评价、节点推进及下一任务。followupCheck不能脱离evaluate使用，也不能与暂停/结束并存；目标须是评价及显式节点操作后实际继续的节点。未通过时可在当前节点设置新任务，通过后可进入下一未完成节点；新题保存自身评分条件，并原样出现在当前完整回复中。后续任务非法则连同评价和正文一起回滚，仍使用共享有限修正；同运行重试不重复写评价或出题。新任务不能被本轮旧题答案评价。
 
-短验证应覆盖当前节点预存条件，并在prompt中给足必要规则、范围和作答要求；页面回访后不机械继承历史回复的下一题。学生主动中途换题使用check.replace，包含previousCheckId与当前请求原话studentQuote；旧题暂放与新题创建在同一事务中，不为换题伪造评价。新题保存失败保留原题。check.resume或页面resume_check恢复同路线的paused题，当前未通过题转为paused，已通过题历史保留。学生消息在会话锁内绑定learningCheckId，评价必须匹配；帮助记录也按题隔离。同节点仍有暂放题时不宣布全部通过，学生可自行返回、跳过或结束。条件覆盖的数学语义仍由模型判断及真实教学抽验确认，不能以字段校验冒充语义证明。
+短验证应覆盖当前节点预存条件，并在prompt中给足必要规则、范围和作答要求；页面回访后不机械继承历史回复的下一题。学生主动中途换题使用check.replace，包含当前请求原话studentQuote；旧题由服务端从学生消息的learningCheckId绑定定位，previousCheckId仅兼容旧协议，若提供必须匹配，不做ID纠错或模糊匹配；旧题暂放与新题创建在同一事务中，不为换题伪造评价。新题保存失败保留原题。check.resume或页面resume_check恢复同路线的paused题，当前未通过题转为paused，已通过题历史保留。学生消息在会话锁内绑定learningCheckId，评价必须匹配；帮助记录也按题隔离。同节点仍有暂放题时不宣布全部通过，学生可自行返回、跳过或结束。条件覆盖的数学语义仍由模型判断及真实教学抽验确认，不能以字段校验冒充语义证明。
 
 `learningFocusNodeId`为可选的本条回复讨论节点，不是更新后的下一待学节点。省略时程序依据本轮check.evaluate、显式node操作或更新前currentNodeId确定；评价通过后的下一焦点由程序计算。引用须属于本路线及本轮任务/显式操作，不要求与更新后currentNodeId相等。身份、版本、作答来源和评价证据仍与回复在同一事务提交，避免正文成功而成绩未保存。学习事务失败诊断保留在run counters.learningFailure；独立可选字段的错误写recordWarnings，不与学习保存结果混淆。学生端不显示登记修复任务。
 
@@ -291,7 +291,7 @@ PUT /api/conversations/:id/subjects/:subjectId/learning-route接收requestId、r
 
 帮助按none/hint/explanation/solution单调升级；缺省保守记explanation，同对象验证未完成时进入阅读页也记讲解暴露。评价前还回读验证发布与学生回答之间的助手消息：中断或旧消息缺失帮助元数据时保守记讲解，避免停止后丢失已展示帮助。只允许当前节点最新验证参与推进，旧验证被替代后不可借其通过当前节点。评价保存回答发生前的帮助，当前回复的进一步帮助只影响后续回答。条件覆盖、引用及帮助校验不能证明模型语义评价正确，也不能证明学生未使用应用外帮助。
 
-回访也可由respond.learning.node.action=revisit提出，须studentQuote引用本轮真实请求并通过路线版本检查；允许同一回复revisit+issue，但不能用旧验证或回访前回答重新通过。新验证复制原节点条件，必须原样出现在回复中，精确同文旧题由程序拒绝；语义变式是否确为未示范任务仍须教学验收。currentNodeId决定当前评价与帮助归属，其他未完成节点保留；完成当前验证后再指向下一未完成项。迁移`20261111020000_learning_revisit`只增加焦点与验证生命周期并回填旧焦点，不删除旧证据。
+回访也可由respond.learning.node.action=revisit提出，须studentQuote引用本轮真实请求并通过路线版本检查；允许同一回复revisit+issue；当前路线全部checked且currentNodeId为空时，针对该路线已通过节点的issue在同一事务内自动回访，不要求冗余node操作；未完成焦点绝不隐式切换。不能用旧验证或回访前回答重新通过。新验证复制原节点条件，必须原样出现在回复中，精确同文旧题由程序拒绝；语义变式是否确为未示范任务仍须教学验收。currentNodeId决定当前评价与帮助归属，其他未完成节点保留；完成当前验证后再指向下一未完成项。迁移`20261111020000_learning_revisit`只增加焦点与验证生命周期并回填旧焦点，不删除旧证据。
 
 推进或跳过后，焦点与节点状态须一起更新：被选中的pending节点转learning，needs_review保留，已通过/跳过证据不被覆盖。旧版本若留下“当前焦点为pending”，下次有效模型更新在同一事务中纠正，不能在页面显示正在学却拒绝其验证。
 

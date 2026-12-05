@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { KnowledgeNote } from '../src/jobs/knowledge-note-contract';
+import { KnowledgeNote, normalizeNoteCandidate } from '../src/jobs/knowledge-note-contract';
 import { renderKnowledgeNote, noteLines } from '../src/lib/knowledge-note-render';
 import { intervalNote } from './fixtures/knowledge-note';
+
+test('兼容具体形状重复标签不改数学内容和坐标，冲突标签仍拒绝', () => {
+  const aliased = structuredClone(intervalNote) as any;
+  for (const panel of aliased.panels) for (const element of panel.elements) if (element.kind === 'shape') element.kind = element.shape;
+  assert.equal(KnowledgeNote.safeParse(aliased).success, false);
+  assert.deepEqual(KnowledgeNote.parse(normalizeNoteCandidate(aliased)), KnowledgeNote.parse(intervalNote));
+  const conflict = { ...aliased, panels: [{ ...aliased.panels[0], elements: [{ kind: 'rect', shape: 'ellipse', x: 40, y: 100, w: 100, h: 100 }, ...aliased.panels[0].elements] }, ...aliased.panels.slice(1)] };
+  assert.equal(KnowledgeNote.safeParse(normalizeNoteCandidate(conflict)).success, false);
+});
 
 test('知识手记是有关系图的分区构图，拒绝文字冒充、越界、重叠与不可信结构', () => {
   const note = KnowledgeNote.parse(intervalNote);

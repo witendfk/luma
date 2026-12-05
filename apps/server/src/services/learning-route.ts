@@ -113,8 +113,16 @@ export async function learningRouteContext(tx: Prisma.TransactionClient, revisio
   const answers = currentCheckId ? await tx.message.findMany({ where: { subjectRevisionId: revisionId!, role: 'user', status: 'complete',
     content: { path: ['learningCheckId'], equals: currentCheckId } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 12,
     select: { id: true, content: true } }) : [];
+  const offers = await tx.message.findMany({ where: { subjectRevisionId: revisionId!, role: 'assistant', status: 'complete',
+    OR: view.nodes.map(n => ({ content: { path: ['learningCompletion', 'nodeId'], equals: n.id } })) },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 8, select: { id: true, content: true } });
   return { ...view, currentCheck: currentCheck ? { ...currentCheck,
     answerHistory: answers.reverse().map(message => ({ messageId: message.id, text: textOf(message.content) })) } : null,
+    recentSummaryInvitations: offers.filter((m, i) => offers.findIndex(other =>
+      (other.content as any).learningCompletion?.nodeId === (m.content as any).learningCompletion?.nodeId) === i).map(m => {
+      const invitation = (m.content as { learningCompletion: import('@luma/shared').LearningCompletedEvent }).learningCompletion;
+      return { messageId: m.id, summary: textOf(m.content), nodeId: invitation.nodeId, recap: invitation.recap, coverageHash: invitation.coverageHash };
+    }),
     criteria: nodes.map((n) => ({ nodeId: n.id, key: n.key, prerequisites: n.prerequisites, criteria: n.passCriteria })) };
 }
 
@@ -193,13 +201,14 @@ export function checkTaskCriteria(nodeCriteria: unknown, taskCriteria: unknown) 
 }
 
 async function issueCheck(tx: Prisma.TransactionClient, route: Route, nodeId: string,
-  task: { prompt: string; taskKind: string; criteria: z.infer<typeof PassCriteria> }, sourceRunId: string, messageId: string, replacement?: { previousCheckId: string; studentQuote: string; sourceText: string }) {
+  task: { prompt: string; taskKind: string; criteria: z.infer<typeof PassCriteria> }, sourceRunId: string, messageId: string, replacement?: { previousCheckId?: string; boundCheckId?: string; studentQuote: string; sourceText: string }) {
   const node = route.nodes.find((n) => n.id === nodeId);
   requireFact(node && !['checked', 'skipped'].includes(node.status), '只能针对当前未通过/未跳过的节点设置验证');
   const criteria = checkTaskCriteria(node.passCriteria, task.criteria);
   const previous = node.checks.find(check => check.status === 'active');
   if (replacement) {
-    requireFact(previous?.id === replacement.previousCheckId, '当前验证已变化，请刷新后换题');
+    requireFact(previous && previous.id === replacement.boundCheckId, '当前验证已变化，请刷新后换题');
+    requireFact(!replacement.previousCheckId || previous.id === replacement.previousCheckId, '换题引用的验证不匹配');
     requireFact(quoted(replacement.sourceText, replacement.studentQuote), '换题需要学生当前请求原话');
   } else requireFact(!previous || previous.evaluations.length > 0, '该节点已有待回答验证；学生要求换题时使用replace并保留旧题');
   const historical = await tx.learningCheck.findFirst({ where: { nodeId, prompt: task.prompt.trim() } });
@@ -365,9 +374,18 @@ export async function saveLearningUpdate(tx: Prisma.TransactionClient, input: {
     }
     if (update.check?.action === 'issue' || update.check?.action === 'replace') {
       const nodeId = update.check.nodeId;
+      // A completed route has no current node. Issuing another valid task for
+      // a completed node is an atomic revisit; callers need not orchestrate two
+      // redundant operations. An unfinished focus is never switched implicitly.
+      if (update.check.action === 'issue' && !update.node && route.currentNodeId === null
+        && route.nodes.every(n => n.status === 'checked') && route.nodes.some(n => n.id === nodeId && n.status === 'checked')) {
+        await revisitNode(tx, route, nodeId);
+        route = await tx.learningRoute.findUniqueOrThrow({ where: { id: route.id }, include });
+      }
       const node = route.nodes.find((n) => n.id === nodeId);
       requireFact(node?.id === route.currentNodeId && (node?.status === 'learning' || node?.status === 'needs_review'), '先确定当前学习节点，再设置短验证');
-      await issueCheck(tx, route, update.check.nodeId, update.check, input.runId, input.messageId, update.check.action === 'replace' ? { ...update.check, sourceText: text } : undefined);
+      await issueCheck(tx, route, update.check.nodeId, update.check, input.runId, input.messageId, update.check.action === 'replace'
+        ? { ...update.check, boundCheckId: (source.content as { learningCheckId?: string }).learningCheckId, sourceText: text } : undefined);
     }
     if (update.followupCheck) {
       // Evaluate the answer and issue the next task in this transaction. A failed

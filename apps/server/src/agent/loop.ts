@@ -43,7 +43,7 @@ import { MATH_PROFILE, UNCONFIGURED_PROFILE } from './content-profile';
 import { LearningUpdateError, saveLearningUpdate, saveLearningReply } from '../services/learning-route';
 import { validateLearningIntent } from './learning-contracts';
 import { observeToolProgress } from './progress';
-import { recordLearningCompletion } from '../services/summary-card';
+import { recordLearningCompletion, recordLearningRecap } from '../services/summary-card';
 import { teachingReplySystem, teachingReplyTools, usesTeachingReplyPolicy } from './teaching-reply';
 import { ReplyTranscript } from './reply-transcript';
 import { deferAnswerJudgment, isAnswerClarification } from './answer-clarification';
@@ -517,10 +517,17 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           if (run.subjectRevisionId && route && reply.learning?.action === 'update' && reply.learning.check?.action === 'evaluate' && reply.learning.check.evaluation === 'pass') {
             completion = await recordLearningCompletion(tx, { runId, messageId: savedMessage.id, conversationId: run.conversationId,
               revisionId: run.subjectRevisionId, subjectId: run.subjectId, userId: conversation.userId,
-              checkId: reply.learning.check.checkId, profile: taskFrame.contentProfile ?? MATH_PROFILE });
-            if (completion) await tx.message.update({ where: { id: savedMessage.id }, data: {
-              content: { ...data.content as object, learningCompletion: completion } as Prisma.InputJsonValue } });
+              checkId: reply.learning.check.checkId, profile: taskFrame.contentProfile ?? MATH_PROFILE,
+              contextMessageIds: reply.summaryOffer?.sourceMessageIds });
           }
+          if (!completion && !progressDeferred && !serviceText && !isAnswerClarification(reply) && !policy.allowSolution
+            && !policy.focus.attemptId && !policy.focus.sectionId && run.subjectRevisionId && reply.summaryOffer) {
+            completion = await recordLearningRecap(tx, { runId, messageId: savedMessage.id, userMessageId: run.userMessageId,
+              conversationId: run.conversationId, revisionId: run.subjectRevisionId, subjectId: run.subjectId,
+              userId: conversation.userId, candidate: reply.summaryOffer });
+          }
+          if (completion) await tx.message.update({ where: { id: savedMessage.id }, data: {
+            content: { ...data.content as object, learningCompletion: completion } as Prisma.InputJsonValue } });
           if (!serviceText) await updateStage(tx, run.conversationId, policy, taskFrame);
           await tx.agentRun.update({
             where: { id: runId },

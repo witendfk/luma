@@ -19,6 +19,14 @@ const Icon = z.object({ kind: z.literal('icon'), ...Box, name: z.enum(['station'
 const Graphic = z.object({ kind: z.literal('graphic'), ...Box, graphic: TeachingGraphic.innerType().options[0] }).strict();
 export const NoteElement = z.discriminatedUnion('kind', [Text, Formula, Shape, Stroke, Icon, Graphic]);
 export type NoteElement = z.infer<typeof NoteElement>;
+/** Some compatible providers put the concrete shape in both tags. Preserve geometry; reject conflicting tags normally. */
+export function normalizeNoteCandidate(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || !Array.isArray((raw as any).panels)) return raw;
+  return { ...raw, panels: (raw as any).panels.map((panel: any) => !Array.isArray(panel?.elements) ? panel : ({ ...panel,
+    elements: panel.elements.map((element: any) => element && ['rect', 'ellipse'].includes(element.kind)
+      && element.shape === element.kind ? { ...element, kind: 'shape' } : element),
+  })) };
+}
 export const KnowledgeNote = z.object({
   version: z.literal(1), width: z.number().int().min(1200).max(1600), height: z.number().int().min(1000).max(2000),
   title: z.string().trim().min(1).max(26), takeaway: z.string().trim().min(1).max(68),
@@ -56,5 +64,6 @@ export const KNOWLEDGE_NOTE_PROMPT = `你是知识可视化设计师。围绕来
 通过submitKnowledgeNote提交符合工具schema的完整JSON。画布与分区数量遵守schema；主标题、takeaway和页脚由程序绘制，不在elements重复。
 布局约束：分区左右距画布至少40、顶部至少230、底部至少125，分区间隔至少16；元素使用分区相对坐标，x至少20、y至少65，右下距分区边至少20。每区至少3个元素，包含至少2项实际图形；一个graphic可以独立承担图形表达。全图不超过110元素。
 text采用24至48字号，尺寸应容纳实际文字，预留换行与行距，不依赖缩字或裁字。formula只填来源中的实际LaTeX公式，并留足排版尺寸。shape、stroke、icon用于确有意义的对象和关系，不填随机图标。
+kind只能填写text、formula、shape、stroke、icon、graphic；具体矩形/椭圆填shape字段，不把rect或ellipse当作kind。含数值的数轴必须统一尺度，刻度与区间、端点位置一致，不能随意摆放数值标签；比较关系的每条连线必须准确连接被比较的两个量，不让图示暗示错误关系。若不能可靠画出数轴，改用无尺度的成对关系示意，并明确是配对示意。
 精确二次函数图使用graphic语义图元并给出实际系数、区间与视窗，由程序绘制曲线、坐标轴与端点；不以自由折线冒充曲线。graphic保持640:470比例且至少640宽。未支持的曲线改用准确的关系示意；示意位置不能暗示不存在的数量关系，开闭端点遵守来源。
 提交前检查科学关系、来源一致性、可读性和边界。`;

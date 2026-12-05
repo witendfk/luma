@@ -8,7 +8,7 @@ const bursting = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 watch(() => [props.completion.id, props.celebrate] as const, () => {
   clearTimeout(timer); bursting.value = false;
-  if (!props.celebrate) return;
+  if (!props.celebrate || props.completion.recap) return;
   // The completion animation must finish before the optional hand-note action appears.
   const showChoice = () => { bursting.value = false; };
   const key = `luma:celebrated:${props.completion.id}`;
@@ -20,10 +20,10 @@ onUnmounted(() => clearTimeout(timer));
 <template>
   <view class="completion-note" aria-live="polite">
     <view v-if="bursting" class="confetti" aria-hidden="true"><view v-for="n in 18" :key="n" class="piece" :class="`tone-${n % 3}`" :style="{ left: `${8 + n * 4.6}%`, animationDelay: `${(n % 6) * 65}ms`, transform: `rotate(${n * 37}deg)` }" /></view>
-    <text class="completion-spark">✧</text>
-    <view class="completion-copy"><text class="completion-title">{{ completion.routeCompleted ? '恭喜，本次学习目标完成了！' : '恭喜，这个知识点通过验证了！' }}</text><text class="completion-objective">{{ completion.objective }}</text>
+    <text class="completion-spark">{{ completion.recap ? '✳' : '✧' }}</text>
+    <view class="completion-copy"><text class="completion-title">{{ completion.recap ? '把这几轮的收获，整理成知识手记' : completion.routeCompleted ? '恭喜，本次学习目标完成了！' : '恭喜，这个知识点通过验证了！' }}</text><text class="completion-objective">{{ completion.objective }}</text>
       <view v-if="!bursting && !hasTask && !disabled" class="summary-choice">
-        <text class="choice-caption">把这次理解，留成一份图解手记</text>
+        <text v-if="!completion.recap" class="choice-caption">把这次理解，留成一份图解手记</text>
         <button class="summary-entry" :disabled="requesting" @tap="$emit('generate')"><LumaIcon name="book" :size="15" /><text>{{ requesting ? '正在准备…' : '生成知识手记' }}</text></button>
         <text v-if="error" class="choice-error">{{ error }}</text>
       </view>
