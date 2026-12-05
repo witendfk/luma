@@ -6,11 +6,16 @@ import { renderKnowledgeNote, noteLines } from '../src/lib/legacy-knowledge-note
 import { intervalNote } from './fixtures/knowledge-note';
 import inequalityNote from './fixtures/inequality-note-failed.json';
 
-test('真实不等式稿保留模型布局，实际文字溢出给出诊断而非自动挪动或截字', async () => {
-  const before = JSON.stringify(inequalityNote);
+test('历史不等式稿契约有效，真实文字溢出给出诊断而非自动挪动或截字', async () => {
   assert.equal(KnowledgeNote.safeParse(inequalityNote).success, true, '建议留白和机械字数不是显示失败');
-  await assert.rejects(renderKnowledgeNote(inequalityNote as any), /标注空间不足.*需高度65，实际46/);
-  assert.equal(JSON.stringify(inequalityNote), before);
+  // macOS PingFang and Linux Noto have different line metrics. Exercise an
+  // unambiguous overflow instead of pinning a real draft to one machine's 65px.
+  const overflowing = structuredClone(inequalityNote);
+  const label = overflowing.panels[0]!.elements.find(e => e.kind === 'text')!;
+  Object.assign(label, { w: 40, h: 24, text: '这段多行标注必须完整保留，不能静默裁掉或缩小。' });
+  const before = JSON.stringify(overflowing);
+  await assert.rejects(renderKnowledgeNote(overflowing as any), /标注空间不足.*需高度\d+，实际24/);
+  assert.equal(JSON.stringify(overflowing), before);
 });
 
 test('兼容具体形状重复标签不改数学内容和坐标，冲突标签仍拒绝', () => {

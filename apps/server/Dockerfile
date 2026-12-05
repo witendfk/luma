@@ -3,7 +3,8 @@
 FROM node:20-alpine
 
 # Prisma 的查询引擎在 musl 上动态链接 OpenSSL，alpine 基础镜像不保证带齐库和 openssl 命令；缺了要到运行期才暴露
-RUN apk add --no-cache openssl
+# 手记/图示在 Linux 上通过 Pango 绘制中文，基础镜像不含中文字形。
+RUN apk add --no-cache openssl fontconfig font-noto-cjk
 
 # corepack 的垫片要写 /usr/local/bin，必须用 root；其余目录提前交给自带的 node 用户（uid 1000）：
 # /app 供 pnpm 在根工作区创建 node_modules，/home/node 是 pnpm 的 store、缓存与 corepack 下载目录所在
