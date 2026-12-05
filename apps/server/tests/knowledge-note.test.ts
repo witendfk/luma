@@ -77,8 +77,13 @@ test('可辨识的小端点标记允许8像素以上，文字最小框与边界�
 
 test('按实际字体测量混合标注，不为单行标签附加尾部行距；真溢出仍拒绝', async () => {
   const note = KnowledgeNote.parse(intervalNote);
-  for (const [text, w, h, size] of [['f(−1)=6 最大值',260,36,26],['顶点(2,−3) 最小值',200,34,24],['x=−2',70,30,24]] as const)
-    note.panels[0]!.elements.push({kind:'text',x:40,y:80,w,h,text,size,color:'ink',bold:false});
+  for (const [text, size] of [['f(−1)=6 最大值',26],['顶点(2,−3) 最小值',24],['x=−2',24]] as const) {
+    // Fit exactly the current font's single line, without a trailing line gap.
+    const measured = await sharp({ text: { text, font: `PingFang SC ${size}`, dpi: 72,
+      rgba: true, spacing: Math.round(size * .4) } }).png().toBuffer({ resolveWithObject: true });
+    note.panels[0]!.elements.push({kind:'text',x:40,y:80,w:Math.max(24,measured.info.width+2),
+      h:Math.max(24,measured.info.height),text,size,color:'ink',bold:false});
+  }
   const rendered = await renderKnowledgeNote(note);
   assert.ok(rendered.png.length > 20000);
   note.panels[0]!.elements.push({kind:'text',x:40,y:80,w:40,h:24,text:'真正超出的长标注不能裁掉',size:24,color:'ink',bold:false});
