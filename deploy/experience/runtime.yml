@@ -1,0 +1,73 @@
+name: luma-experience
+
+x-runtime: &runtime
+  image: luma-api:${LUMA_RELEASE:?Missing release version}
+  env_file: [.env]
+  environment:
+    NODE_ENV: production
+    DATABASE_URL: postgresql://luma:${POSTGRES_PASSWORD:?Missing database password}@postgres:5432/luma?schema=public
+    LUMA_DEV_FAKE_LOGIN: "false"
+    LUMA_MOCK_AGENT: "false"
+    LUMA_LOCAL_STORAGE_ENABLED: "true"
+    LUMA_STORAGE_DIR: /app/apps/server/.luma
+  volumes: [pictures:/app/apps/server/.luma]
+  restart: unless-stopped
+  init: true
+  depends_on:
+    postgres:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: luma
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing database password}
+      POSTGRES_DB: luma
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U luma -d luma"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+  api:
+    <<: *runtime
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4000/api/health').then(r=>r.json()).then(b=>{if(!b.ok||b.data.db!=='up')process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+  worker:
+    <<: *runtime
+    command: [pnpm, --filter, '@luma/server', worker]
+  migrate:
+    <<: *runtime
+    restart: "no"
+    profiles: [tools]
+    command: [pnpm, --filter, '@luma/server', exec, prisma, migrate, deploy]
+  web:
+    image: luma-web:${LUMA_RELEASE:?Missing release version}
+    restart: unless-stopped
+    ports: ['${LUMA_WEB_PORT:-8080}:80']
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, --spider, 'http://127.0.0.1/']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+volumes:
+  database:
+  pictures:

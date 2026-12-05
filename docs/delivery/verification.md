@@ -2,6 +2,14 @@
 
 更新日期：2026-12-06。**本文保留验证发生时的环境、操作、结果和限制，不作为当前待办列表。** 当前能力见 [progress](progress.md)，完成标准见 [acceptance](../spec/acceptance.md)，后续任务见 [plan](plan.md)。
 
+## 2026-12-06 GitHub Actions 与腾讯云部署配置（进行中）
+
+- 基线为 `feature` / `7d43a7c4ec0c4349b631f237f1442ac80d19170f`，本批工作流和发布脚本尚未提交。用户明确授权专用部署账号和密钥管理；未将私钥、模型密钥、数据库密码或体验码写入仓库/日志。
+- 通过已登录控制台核对服务器：OpenCloudOS9.4、x86_64、4CPU/4GB、40GB磁盘剩余27GB，Docker29.1.4、Compose5.0.1；专用账号加入docker组，`/opt/luma`私有目录，SSH公钥禁PTY/转发，主机指纹经控制台和keyscan交叉核对。实际 SSH `id`/Compose/目录检查通过，服务器存在flock。未改动已有80端口站点。
+- GitHub API 已成功写入四项 `LUMA_DEPLOY_*` Secrets、建立demo环境；发布变量保持false。服务器运行配置已通过核对公钥的SSH写入，权限600；沿用实际glm-5.4/medium及窗口预算，生成独立数据库密码和三个独立学生体验码，未复制电脑localhost代理。服务器HTTPS连接模型服务返回200；未发送付费模型调用。
+- `bash deploy/experience/check-release.sh` 五场景通过：成功、启动失败恢复旧应用、代理失败恢复旧应用、迁移失败不替换应用、校验损坏不执行Docker。测试使用临时假Docker；macOS缺flock时只替代锁命令，不宣称验证OS互斥、真实容器或数据库恢复。工作流及运行Compose的YAML解析通过；虚拟配置 `docker compose ... config --quiet`通过；`pnpm typecheck`三包通过（`/tmp/luma-cicd-type.log`）。
+- 完整 `pnpm test:teaching`通过：369项离线、18项含父隔离流程、三包类型（`/tmp/luma-cicd-teaching.log`），shell语法与diff检查通过；用户已确认本批提交推送和首次部署。真实GitHub CI、镜像构建、上传/迁移/健康检查、失败回退和公网手机业务尚未验，不称交付完成。服务器保留旧镜像和备份，需人工管理磁盘；数据库不自动降级。
+
 ## 2026-12-06 H5、练习失败恢复与返回路径（feature 提交检查）
 
 - Chrome 手机尺寸375×667/440×956检查登录、首页/题集，440×956检查侧栏、归档、账号；真实 f(x)=x−6/x 首轮观察到增量正文与公式，输入区留在屏幕内。全部11页使用共享视口；真实手机键盘和浏览器地址栏尚待真机验证。

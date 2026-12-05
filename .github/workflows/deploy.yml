@@ -1,0 +1,118 @@
+name: Luma CI and deployment
+
+on:
+  push:
+    branches: [feature, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: luma-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: luma
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: luma
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U luma -d luma"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://luma:ci-only-password@localhost:5432/luma?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: bash deploy/experience/check-release.sh
+      - run: pnpm db:generate
+      - run: pnpm --filter @luma/server exec prisma migrate deploy
+      - run: pnpm test:teaching
+      - run: pnpm build:h5
+      - run: pnpm build:miniapp
+
+  release:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feature' && vars.LUMA_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: demo
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check deployment credentials
+        env:
+          DEPLOY_HOST: ${{ secrets.LUMA_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.LUMA_DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.LUMA_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMA_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_KEY KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then echo "::error::Missing $name in demo environment"; exit 1; fi
+          done
+      - uses: docker/setup-buildx-action@v3
+      - name: Build API and worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: luma-api:${{ github.sha }}
+          cache-from: type=gha,scope=luma-api
+          cache-to: type=gha,mode=max,scope=luma-api
+      - name: Build H5 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/miniapp/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: luma-web:${{ github.sha }}
+          cache-from: type=gha,scope=luma-web
+          cache-to: type=gha,mode=max,scope=luma-web
+      - name: Package exact release
+        run: |
+          mkdir -p release
+          docker pull postgres:16-alpine
+          docker save "luma-api:$GITHUB_SHA" "luma-web:$GITHUB_SHA" postgres:16-alpine | gzip -1 > release/images.tar.gz
+          cp deploy/experience/runtime.yml deploy/experience/release.sh release/
+          printf '%s\n' "$GITHUB_SHA" > release/version
+          (cd release && sha256sum images.tar.gz runtime.yml release.sh version > SHA256SUMS)
+      - name: Upload and deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.LUMA_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.LUMA_DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.LUMA_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMA_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_PORT: ${{ vars.LUMA_DEPLOY_PORT || '22' }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/luma_key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          trap 'rm -f "$HOME/.ssh/luma_key"' EXIT
+          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          remote="$DEPLOY_USER@$DEPLOY_HOST"
+          target="/opt/luma/incoming/$GITHUB_SHA"
+          ssh_args=(-i "$HOME/.ssh/luma_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "mkdir -p '$target'"
+          scp "${ssh_args[@]}" -P "$DEPLOY_PORT" release/* "$remote:$target/"
+          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "cd '$target' && sha256sum -c SHA256SUMS && bash release.sh"
