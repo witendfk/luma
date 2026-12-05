@@ -38,7 +38,14 @@ const envSchema = z.object({
   WECHAT_APP_SECRET: optionalText,
   LUMA_DEV_FAKE_LOGIN: flag,
 
+  // Comma-separated, per-student access codes for the browser demonstration.
+  LUMA_WEB_ACCESS_CODES: optionalText,
+
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+
+  // 单机体验版可显式启用私有磁盘存储；API 与 worker 必须共享持久目录。
+  LUMA_LOCAL_STORAGE_ENABLED: flag,
+  LUMA_STORAGE_DIR: optionalText,
 
   // 腾讯云 COS
   COS_SECRET_ID: optionalText,

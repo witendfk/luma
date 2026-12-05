@@ -44,7 +44,7 @@ test('真实HTTP适配装配：密钥仅发配置地址，关闭重定向、单�
   } finally { globalThis.fetch = original; }
 });
 
-test('手记须有真实教学来源，构图不能退回纯文字卡', () => {
+test('手记须有真实教学来源；清晰分格的文字与公式可以独立成卡', () => {
   assert.equal(SummarySource.safeParse({ revisionId: 'r', subjectText: '数列', messages: [] }).success, false);
   assert.equal(KnowledgeNote.safeParse(intervalNote).success, true);
 });
@@ -93,15 +93,17 @@ test('总结材料卡保持原位、失败重试只保留最新状态，未发�
 });
 
 /** Exercise the actual task with model/storage/publish boundaries isolated. No provider or local worker is involved. */
-function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true, candidate?: unknown, repairedCandidate?: unknown) {
+function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvidence = true, candidate?: unknown, repairedCandidate?: unknown, studentRequest = false, knowledge?: { source: import('../src/jobs/summary-card-contract').SummarySource; evidence: unknown }) {
   const filename = path.resolve(__dirname, '../src/jobs/summary-card.task.ts'), realRequire = createRequire(filename), exports: any = {};
   const note = KnowledgeNote.parse(intervalNote);
   const events: string[] = [], writes: any[] = [], prompts: string[] = [];
   const source = { revisionId: 'r', subjectText: '等差数列', messages: [{ id: 'm', text: 'a5经历4次+d' }] };
-  const job = { id: 'j', conversationId: 'c', subjectRevisionId: 'r', payload: { source, sourceHash: 'hash', trigger: 'verified_understanding', completion: { routeId: 'route', nodeId: 'node', evaluationId: 'evaluation' }, contentProfile: { id: 'math', version: '1' } }, draftCheckpoint: initialCheckpoint };
+  const job: any = { id: 'j', conversationId: 'c', subjectRevisionId: 'r', payload: { source, sourceHash: 'hash', trigger: 'verified_understanding', completion: { routeId: 'route', nodeId: 'node', evaluationId: 'evaluation' }, contentProfile: { id: 'math', version: '1' } }, draftCheckpoint: initialCheckpoint };
+  if (knowledge) Object.assign(job.payload, knowledge);
+  if (studentRequest) job.payload = { ...job.payload, trigger: 'student_request', completion: undefined, confirmationMessageId: 'student', studentQuote: '生成手记' };
   const sourceCode = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(sourceCode, { exports, AbortSignal, Date, require: (name: string) => {
-    if (name === '../lib/db') return { db: { generationJob: { findUniqueOrThrow: async () => job, updateMany: async ({ data }: any) => { writes.push(data.draftCheckpoint); return { count: 1 }; } }, learningCheckEvaluation: { findFirst: async () => validEvidence ? ({ id: 'evaluation' }) : null }, subjectRevision: { findFirst: async () => ({ id: 'r' }) } } };
+    if (name === '../lib/db') return { db: { generationJob: { findUniqueOrThrow: async () => job, updateMany: async ({ data }: any) => { writes.push(data.draftCheckpoint); return { count: 1 }; } }, message: { findFirst: async () => ({ content: { blocks: [{ type: 'text', text: validEvidence ? '帮我生成手记' : '暂时不要生成' }] } }), count: async () => 1 }, learningCheckEvaluation: { findFirst: async () => validEvidence ? ({ id: 'evaluation' }) : null }, subjectRevision: { findFirst: async () => ({ id: 'r' }) } } };
     if (name === '../lib/env') return { env: () => ({ JOB_TOTAL_MS: 300000, MODEL_REQUEST_MS: 90000, LONG_TASK_CONTEXT_INPUT_TOKENS: 1000000 }) };
     if (name === '../lib/model-context') return { ...realRequire(name), modelContextWindow: () => 1000000 };
     if (name === '../lib/model') return { nativeTool: (value: any) => value, nextAgentStep: async (input: any) => { events.push(input.purpose); prompts.push(input.messages[0].content); assert.ok(input.maxOutputTokens > 10000); return { kind: 'tool_calls', calls: [{ toolCallId: 'c', toolName: 'submitKnowledgeNote', input: events.filter(e => e === 'knowledge_note_design').length > 1 ? repairedCandidate ?? candidate ?? note : candidate ?? note }], usage: { inputTokens: 100, outputTokens: 100 } }; } };
@@ -114,6 +116,35 @@ function taskHarness(renderPass: boolean, initialCheckpoint?: object, validEvide
   } }, { filename });
   return { run: () => exports.summaryCardTask({ jobId: 'j', workerId: 'w' }), events, writes, note, prompts };
 }
+test('不同考点沿用同一知识任务，保留概念来源而不把判分与作答快照直接交给设计器', async () => {
+  const topics = [
+    ['等比数列项间关系', '相邻项具有同一非零比值，下标差对应乘的次数。'],
+    ['基本不等式的条件与取等', '正数条件和等号成立条件共同限制结论的使用。'],
+    ['函数奇偶性', '先确认定义域关于原点对称，再比较相反输入的函数值。'],
+    ['互补事件', '两个事件互斥且并集为样本空间，概率之和等于一。'],
+  ];
+  for (const [objective, explanation] of topics) {
+    const source = { revisionId: 'r', subjectText: `${objective}的参考题`, messages: [{ id: 'm', role: 'assistant' as const, text: explanation! }] };
+    const evidence = { knowledgeScope: { objective }, answerSnapshot: '不应原样进入构图任务的逐题验算记录',
+      learningHistory: [{ criteriaResults: '个人判分记录' }], supportLevel: 'assisted', evaluationId: 'audit-only-evaluation' };
+    const frozen = JSON.stringify({ source, evidence });
+    const harness = taskHarness(true, undefined, true, undefined, undefined, false, { source, evidence });
+    await harness.run();
+    assert.ok(harness.prompts[0]!.includes(explanation!));
+    assert.ok(harness.prompts[0]!.includes(objective!));
+    assert.doesNotMatch(harness.prompts[0]!, /不应原样进入构图任务|个人判分记录|audit-only-evaluation/);
+    assert.equal(JSON.stringify({ source, evidence }), frozen, '审计快照保持完整，不修改来源数学内容');
+    assert.deepEqual(harness.events, ['knowledge_note_design', 'render', 'publish']);
+  }
+});
+test('明确文字请求的手记校验授权及来源后可绘制，无验证通过来源也不判掌握', async () => {
+  const pass = taskHarness(true, undefined, true, undefined, undefined, true);
+  await pass.run();
+  assert.deepEqual(pass.events, ['knowledge_note_design', 'render', 'publish']);
+  const fail = taskHarness(true, undefined, false, undefined, undefined, true);
+  await assert.rejects(fail.run(), /有效学习来源/);
+  assert.deepEqual(fail.events, [], '授权或来源失效时不付费构图');
+});
 test('正常手记一次构图；实际排版失败最多一次设计修复，不调用图片模型或数学复核', async () => {
   const pass = taskHarness(true); await pass.run();
   assert.deepEqual(pass.events, ['knowledge_note_design', 'render', 'publish']);
@@ -125,6 +156,11 @@ test('正常手记一次构图；实际排版失败最多一次设计修复，�
   assert.equal(fail.writes.at(-1).note, undefined, '无效布局不在下一次显式重试反复复用');
   const resume = taskHarness(true, { engine: 'knowledge-note-flow-v3', note: pass.note, imageKey: 'private.png' }); await resume.run();
   assert.deepEqual(resume.events, ['publish'], '已绘制成功的检查点恢复不重复调用模型');
+  const nested = structuredClone(pass.note) as any;
+  nested.panels[0].elements = [{ kind: 'graphic', graphic: { kind: 'relationship', nodes: ['前提', '结论'], links: [{ from: 0, to: 1 }] } }];
+  const recovered = taskHarness(true, { engine: 'knowledge-note-flow-v3', candidate: nested, diagnostics: [{ path: 'panels.0.elements.0.graphic', message: '层级误放' }] });
+  await recovered.run();
+  assert.deepEqual(recovered.events, ['render', 'publish'], '等价协议适配后原卡恢复不再付费构图');
   const legacy = taskHarness(true, { brief: { title: '旧总结' }, imageKey: 'old.png' }); await legacy.run();
   assert.deepEqual(legacy.events, ['knowledge_note_design', 'render', 'publish']);
   const candidate = taskHarness(true, { engine: 'knowledge-note-visual-v2', candidate: pass.note, diagnostics: [{ message: '旧版本误拒绝数学比较符' }] });
@@ -164,8 +200,8 @@ test('失败构图保留内部候选及字段诊断，不发布或自动反复�
 test('自动总结在主对话结束后仍可预留预算；普通材料不能越过终态，取消或任务超时仍拒绝', async () => {
   const filename = path.resolve(__dirname, '../src/lib/model-accounting.ts'), actual = createRequire(filename), exports: any = {};
   const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  let automatic = true, parentStatus = 'waiting_user', expired = false, writes = 0;
-  const job = () => ({ id: 'job', runId: 'run', conversationId: 'c', type: 'summary_card', payload: { trigger: automatic ? 'verified_understanding' : 'legacy' },
+  let trigger = 'verified_understanding', automatic = true, parentStatus = 'waiting_user', expired = false, writes = 0;
+  const job = () => ({ id: 'job', runId: 'run', conversationId: 'c', type: 'summary_card', payload: { trigger: automatic ? trigger : 'legacy' },
     status: 'running', leasedBy: 'worker', leasedUntil: new Date(Date.now() + 100000), deadlineAt: new Date(Date.now() + (expired ? -1 : 100000)), counters: {} });
   const tx: any = { $queryRaw: async () => [], generationJob: { findUniqueOrThrow: async () => job(), findMany: async () => [job()],
     update: async () => { writes++; } }, agentRun: { findUnique: async () => ({ status: parentStatus, deadlineAt: new Date(0), counters: {} }) } };
@@ -173,10 +209,11 @@ test('自动总结在主对话结束后仍可预留预算；普通材料不能�
     : name === './env' ? { env: () => ({ MAX_RUN_TOKENS: 1000000, MAX_MODEL_REQUESTS: 100, LUMA_MODEL_ID: 'teaching' }) } : actual(name) }, { filename });
   const reserve = () => exports.accountJobModel({ jobId: 'job', workerId: 'worker' }, 'summary_brief', { inputTokens: 100, outputTokens: 100 });
   assert.equal(typeof await reserve(), 'string'); assert.equal(writes, 1);
+  trigger = 'student_request'; assert.equal(typeof await reserve(), 'string');
   automatic = false; await assert.rejects(reserve(), /停止或超时/);
   automatic = true; parentStatus = 'cancelled'; await assert.rejects(reserve(), /停止或超时/);
   parentStatus = 'completed'; expired = true; await assert.rejects(reserve(), /停止或超时/);
-  assert.equal(writes, 1);
+  assert.equal(writes, 2);
 });
 
 test('图片服务错误保存明确分类，不回显上游密钥/地址；无通道与协议错误可区分', () => {

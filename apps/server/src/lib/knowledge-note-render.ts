@@ -6,7 +6,7 @@ import { renderKnowledgeNote as renderLegacy } from './legacy-knowledge-note-ren
 
 const colors = { ink:'#344137', green:'#617d55', amber:'#b5833e', muted:'#87927c', paper:'#faf8ef', sage:'#e8eedf', sand:'#f2e7cf' };
 const xml = (s:string) => s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]!));
-export const KNOWLEDGE_NOTE_RENDER_VERSION = 4;
+export const KNOWLEDGE_NOTE_RENDER_VERSION = 6;
 type Piece = { svg:string; height:number };
 /** Measure and paint one layout; the model never supplies a clipping rectangle. */
 async function plainText(text:string,width:number,size=28,color:string=colors.ink,bold=false):Promise<Piece> {
@@ -40,10 +40,10 @@ async function text(source:string,width:number,size=28,color:string=colors.ink,b
   return {svg:`<title>${xml(source)}</title>${svg}`,height:y+lineHeight};
 }
 async function elementPiece(element:NoteElement,width:number):Promise<Piece> {
-  if(element.kind==='text')return text(element.text,width,28,element.emphasis==='caution'?colors.amber:colors.ink,element.emphasis==='key');
+  if(element.kind==='text')return text(element.text,width,40,element.emphasis==='caution'?colors.amber:colors.ink,element.emphasis==='key');
   if(element.kind==='formula') {
     const formula=await renderFormula(element.latex,true);
-    const scale=Math.min(1.6,width/formula.width),height=formula.height*scale;
+    const scale=Math.min(2.1,width/formula.width),height=formula.height*scale;
     return {svg:`<title>${xml(element.latex)}</title><image width="${formula.width*scale}" height="${height}" href="${formula.src}"/>`,height};
   }
   if(element.kind==='graphic') {
@@ -61,7 +61,7 @@ async function elementPiece(element:NoteElement,width:number):Promise<Piece> {
     const from=positions[link.from]!,to=positions[link.to]!;
     const x1=across?from.x+nodeWidth:nodeWidth/2,y1=across?from.y+heights[link.from]!/2:from.y+heights[link.from]!;
     const x2=across?to.x:nodeWidth/2,y2=across?to.y+heights[link.to]!/2:to.y;
-    svg+=`<path d="M${x1} ${y1}L${x2} ${y2}" fill="none" stroke="${colors.green}" stroke-width="2.5" marker-end="url(#relation-arrow)"/>`;
+    if(link.connector!=='none') svg+=`<path d="M${x1} ${y1}L${x2} ${y2}" fill="none" stroke="${colors.green}" stroke-width="2.5" ${link.connector==='arrow'?'marker-end="url(#relation-arrow)"':''}/>`;
     if(link.label){const relation=await text(link.label,width,25,colors.green);svg+=move(relation,0,extraY+22);extraY+=relation.height+22;}
   }
   return {svg,height:extraY};
@@ -72,20 +72,39 @@ export async function renderKnowledgeNote(input:unknown):Promise<{png:Buffer;svg
   if((input as {version?:number})?.version===1)return renderLegacy(input as never);
   const note=KnowledgeNote.parse(input),width=1440,margin=48,gap=24;
   let svg=`<defs><marker id="relation-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M1 1L8 4.5L1 8" fill="none" stroke="${colors.green}" stroke-width="1.5"/></marker></defs><rect width="100%" height="100%" fill="${colors.paper}"/>`,y=32;
-  for(const [content,size,color,bold] of [['LUMA  /  知识点手记',23,colors.muted,false],[note.title,46,colors.ink,true],[note.takeaway,28,colors.ink,false]] as const){const p=await text(content,width-margin*2,size,color,bold);svg+=move(p,margin,y);y+=p.height+24;}
+  for(const [content,size,color,bold] of [['LUMA  /  知识点手记',23,colors.muted,false],[note.title,60,colors.ink,true],[note.takeaway,38,colors.ink,false]] as const){const p=await text(content,width-margin*2,size,color,bold);svg+=move(p,margin,y);y+=p.height+24;}
   svg+=`<path d="M48 ${y}H1392" stroke="${colors.amber}" stroke-width="2"/>`;y+=28;
-  for(let i=0;i<note.panels.length;){
-    const row=note.panels[i]!.span==='half'&&note.panels[i+1]?.span==='half'?note.panels.slice(i,i+2):[note.panels[i]!];
-    const panelWidth=(width-margin*2-gap*(row.length-1))/row.length;
-    const panels=await Promise.all(row.map(async(panel,index)=>{let body='',py=28;
-      const heading=await text(`${String(i+index+1).padStart(2,'0')}  ${panel.title}`,panelWidth-48,31,colors.green,true);body+=move(heading,24,py);py+=heading.height+30;
-      for(const element of panel.elements){const piece=await elementPiece(element,panelWidth-48);body+=move(piece,24,py);py+=piece.height+24;}
-      return {body,height:py+4,frame:panel.frame};}));
-    const height=Math.max(...panels.map(p=>p.height));
-    panels.forEach((panel,j)=>{const x=margin+j*(panelWidth+gap);svg+=`<g transform="translate(${x} ${y})"><rect width="${panelWidth}" height="${height}" rx="18" fill="none" stroke="${panel.frame==='amber'?colors.amber:panel.frame==='green'?colors.green:'#d8dece'}" stroke-width="2"/>${panel.body}</g>`;});
-    y+=height+gap;i+=row.length;
+  async function panelPiece(panel:(typeof note.panels)[number],panelWidth:number,section:number):Promise<Piece> {
+    let body='',py=22;
+    const heading=await text(panel.title,panelWidth-112,40,colors.green,true);
+    body+=`<circle cx="41" cy="${py+22}" r="22" fill="${colors.sand}"/>`;
+    const number=await text(String(section).padStart(2,'0'),44,27,colors.amber,true);
+    body+=move(number,24,py+2)+move(heading,80,py);py+=Math.max(44,heading.height)+28;
+    for(const element of panel.elements){const piece=await elementPiece(element,panelWidth-48);body+=move(piece,24,py);py+=piece.height+24;}
+    const height=py+4;
+    const border=panel.frame==='open'?'':`<rect width="${panelWidth}" height="${height}" rx="18" fill="none" stroke="${panel.frame==='amber'?colors.amber:colors.green}" stroke-width="2"/>`;
+    return {svg:border+body,height};
   }
-  const footer=await text(`易错提醒  ${note.pitfall}`,width-margin*2,27,colors.amber);svg+=move(footer,margin,y+12);y+=footer.height+56;
+  for(let i=0;i<note.panels.length;){
+    if(note.panels[i]!.span==='full'){
+      const piece=await panelPiece(note.panels[i]!,width-margin*2,i+1);
+      svg+=move(piece,margin,y);y+=piece.height+gap;i++;continue;
+    }
+    // Fill two independent columns from actual content height. A short neighbour
+    // never creates an empty fixed-height text box.
+    let end=i;while(end<note.panels.length&&note.panels[end]!.span==='half')end++;
+    if(end-i===1){const piece=await panelPiece(note.panels[i]!,width-margin*2,i+1);svg+=move(piece,margin,y);y+=piece.height+gap;i=end;continue;}
+    const columnWidth=(width-margin*2-gap)/2,bottoms=[y,y];
+    for(let index=i;index<end;index++){
+      const column=bottoms[0]!<=bottoms[1]!?0:1;
+      const piece=await panelPiece(note.panels[index]!,columnWidth,index+1);
+      svg+=move(piece,margin+column*(columnWidth+gap),bottoms[column]!);
+      bottoms[column]!+=piece.height+gap;
+    }
+    y=Math.max(...bottoms);i=end;
+  }
+  if(note.pitfall){const footer=await text(note.pitfall,width-margin*2,36,colors.amber);svg+=move(footer,margin,y+12);y+=footer.height+56;}
+  else y+=32;
   const height=Math.ceil(y);svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svg}</svg>`;
   return {png:await sharp(Buffer.from(svg),{limitInputPixels:64_000_000}).png().toBuffer(),svg,width,height};
 }

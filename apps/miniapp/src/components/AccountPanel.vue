@@ -21,7 +21,7 @@ function logout(): void {
 }
 </script>
 <template>
-  <view v-if="open" class="panel-layer" @touchmove.stop.prevent>
+  <view v-if="open" class="panel-layer luma-overlay" @touchmove.stop.prevent>
     <view class="scrim" @tap="emit('close')" />
     <view class="panel">
       <view class="handle" />

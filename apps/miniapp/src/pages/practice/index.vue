@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
+import { navigateStudyPage, rememberStudyPage } from '@/utils/study-navigation';
 import { computed, ref } from 'vue';
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import LumaIcon from '@/components/LumaIcon.vue';
@@ -11,8 +13,8 @@ import { usePracticeStore } from '@/stores/practice';
 import type { PracticeRedoMode } from '@luma/shared';
 
 const study = usePracticeStore();
-const pageHeight = uni.getSystemInfoSync().windowHeight;
 const keyboard = ref(0), scrollTop = ref(0), reviewTarget = ref(''), fullReview = ref(false);
+const { pageStyle } = usePageViewport(keyboard);
 const transcriptOpen = ref(false), applyingTranscript = ref(false);
 const answerEditing = ref(false), historyOpen = ref(false);
 const roundStatus = (stage: string) => ({ doing: '作答中', review: '待讨论', summary: '已完成', intro: '未开始' }[stage] ?? '练习');
@@ -31,7 +33,7 @@ let artifactId = '', attemptId: string | undefined, loaded = false;
 const draft = computed({ get: () => study.current?.myAnswer?.textDraft ?? '', set: (text: string) => study.edit({ textDraft: text }) });
 const difficultyLabel = (value: string) => ({ basic: '基础理解', variant: '同类变式', transfer: '综合应用', review: '复测' }[value] ?? '对点练习');
 const feedbackLabel = (ex: any) => ex.myAnswer?.assessment?.status === 'pending' ? '等待讨论' : ({ correct: '本题已完成', partial: '还有一步待理解', incorrect: '继续检查思路', unclear: '待补充说明' }[ex.myAnswer?.assessment?.verdict as string] ?? (ex.myAnswer?.selfEval ? '历史自评记录' : '尚未讨论'));
-onLoad(async (query) => { artifactId = query?.artifactId ?? ''; attemptId = query?.attemptId; await load(); if (!study.attempt && study.material) await study.start(); loaded = true; });
+onLoad(async (query) => { artifactId = query?.artifactId ?? ''; attemptId = query?.attemptId; await load(); if (!study.attempt && study.material) await study.start(); loaded = true; rememberStudyPage({ artifactId, attemptId: study.attempt?.id }); });
 onShow(() => { if (loaded) void run(() => study.resume()); });
 onHide(() => { keyboard.value = 0; void study.flush().catch(() => { /* 本机草稿保留，同步状态可重试。 */ }); });
 onUnload(() => { void study.flush().catch(() => {}); });
@@ -42,10 +44,11 @@ async function back(): Promise<void> {
   if (study.busy) return;
   try { await study.flush(); } catch { uni.showToast({ title: '草稿未同步，请先重试保存', icon: 'none' }); return; }
   if (study.material && study.attempt?.stage === 'summary' && (study.attempt.flowVersion ?? 1) >= 2 && !study.isHistorical) {
-    uni.redirectTo({ url: `/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}&wrapUpAttemptId=${encodeURIComponent(study.attempt.id)}` });
+    navigateStudyPage(`/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}&wrapUpAttemptId=${encodeURIComponent(study.attempt.id)}`, true);
     return;
   }
-  if (getCurrentPages().length > 1) uni.navigateBack(); else if (study.material) uni.redirectTo({ url: `/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}` }); else uni.switchTab({ url: '/pages/home/index' });
+  if (study.material) navigateStudyPage(`/pages/chat/index?id=${encodeURIComponent(study.material.conversationId)}&topic=${encodeURIComponent(study.material.subjectId)}`, true);
+  else if (getCurrentPages().length > 1) uni.navigateBack(); else uni.switchTab({ url: '/pages/home/index' });
 }
 async function jump(index: number): Promise<void> { transcriptOpen.value = false; await run(async () => { await study.jump(index); answerEditing.value = false; keyboard.value = 0; goTop(); }); }
 async function applyTranscript(text: string, mode: 'append' | 'replace'): Promise<void> {
@@ -67,15 +70,16 @@ async function ask(id: string, hint = false, submissionRequestId?: string): Prom
     if (study.pendingPhotos.length) throw new Error('请先上传或移除本题待上传照片，再追问');
     const doc = study.material, attempt = study.attempt;
     if (!doc || !attempt) return;
+    rememberStudyPage({ artifactId: doc.id, attemptId: attempt.id });
     await study.jump(attempt.exercises.findIndex((ex) => ex.id === id));
     const question = submissionRequestId ? '这是我的作答，请帮我看看思路。' : hint ? '这道题我没思路，请给我一点方向提示。' : study.stage === 'doing' ? '这道题我卡住了，请结合我的作答引导我检查。' : '这道题的解析我还没理解，请结合我的作答讲讲。';
-    uni.navigateTo({ url: `/pages/chat/index?id=${encodeURIComponent(doc.conversationId)}&topic=${encodeURIComponent(doc.subjectId)}&artifactId=${encodeURIComponent(doc.id)}&artifactVersion=${doc.version}&attemptId=${encodeURIComponent(attempt.id)}&exerciseId=${encodeURIComponent(id)}&question=${encodeURIComponent(question)}${submissionRequestId ? `&practiceSubmission=1&submissionRequestId=${encodeURIComponent(submissionRequestId)}` : ''}` });
+    navigateStudyPage(`/pages/chat/index?id=${encodeURIComponent(doc.conversationId)}&topic=${encodeURIComponent(doc.subjectId)}&artifactId=${encodeURIComponent(doc.id)}&artifactVersion=${doc.version}&attemptId=${encodeURIComponent(attempt.id)}&exerciseId=${encodeURIComponent(id)}&question=${encodeURIComponent(question)}${submissionRequestId ? `&practiceSubmission=1&submissionRequestId=${encodeURIComponent(submissionRequestId)}` : ''}`);
   });
 }
 </script>
 
 <template>
-  <view class="practice-page" :style="{ height: Math.max(260, pageHeight - keyboard) + 'px' }">
+  <view class="practice-page" :style="pageStyle">
     <view class="page-header"><button @tap="back"><LumaIcon name="chevron-left" :size="18" /><text>返回学习</text></button><text>配套练习</text><text class="header-space" /></view>
     <view v-if="study.loading" class="unavailable"><text>正在打开练习…</text></view>
     <view v-else-if="study.error" class="unavailable"><text>{{ study.error }}</text><button @tap="load">重新加载</button></view>
@@ -138,7 +142,7 @@ async function ask(id: string, hint = false, submissionRequestId?: string): Prom
         <template v-else><text class="dock-note">本轮已完成</text><button class="primary" @tap="back"><text>回到对话</text><LumaIcon name="arrow-diagonal" :size="14" /></button></template>
       </view>
     </template>
-    <view v-if="historyOpen" class="history-layer"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="history-heading"><text>练习轮次</text><button aria-label="关闭历史轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><text class="history-note">旧作答与讨论完整保留，查看不会改变当前进度。</text><scroll-view class="history-list" scroll-y><button v-for="(round, i) in study.history" :key="round.id" :disabled="study.busy" @tap="switchRound(round.id)"><view><text class="history-title">第 {{ study.history.length - i }} 轮 · {{ round.exerciseCount }} 题{{ i === 0 ? ' · 当前' : '' }}</text><text class="history-date">{{ roundDate(round.createdAt) }}</text></view><text>{{ round.id === study.attempt?.id ? '正在查看' : roundStatus(round.stage) }}</text></button></scroll-view></view></view>
+    <view v-if="historyOpen" class="history-layer luma-overlay"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="history-heading"><text>练习轮次</text><button aria-label="关闭历史轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><text class="history-note">旧作答与讨论完整保留，查看不会改变当前进度。</text><scroll-view class="history-list" scroll-y><button v-for="(round, i) in study.history" :key="round.id" :disabled="study.busy" @tap="switchRound(round.id)"><view><text class="history-title">第 {{ study.history.length - i }} 轮 · {{ round.exerciseCount }} 题{{ i === 0 ? ' · 当前' : '' }}</text><text class="history-date">{{ roundDate(round.createdAt) }}</text></view><text>{{ round.id === study.attempt?.id ? '正在查看' : roundStatus(round.stage) }}</text></button></scroll-view></view></view>
     <AnswerTranscriptSheet v-if="study.material && study.attempt && study.current && study.stage === 'doing'" :open="transcriptOpen" :conversation-id="study.material.conversationId" :subject-revision-id="study.material.subjectRevisionId" :attempt-id="study.attempt.id" :exercise-id="study.current.id" :photo-ids="study.current.myAnswer?.photoIds ?? []" :existing-text="draft" :applying="applyingTranscript" @close="transcriptOpen = false" @apply="applyTranscript" />
   </view>
 </template>
@@ -221,7 +225,7 @@ async function ask(id: string, hint = false, submissionRequestId?: string): Prom
 .history-sheet { position:absolute; bottom:0; left:0; right:0; padding:32rpx 36rpx max(36rpx,env(safe-area-inset-bottom)); border-radius:32rpx 32rpx 0 0; background:#fdfcf8; }
 .history-heading { display:flex; align-items:center; justify-content:space-between; font-size:30rpx; color:#4b6344; }
 .history-heading button { display:flex; align-items:center; justify-content:center; width:80rpx; height:80rpx; }
-.history-list { max-height:50vh; }
+.history-list { max-height:50vh; max-height:calc(var(--luma-viewport-height, 100vh) * .5); }
 .history-note { display:block; margin:4rpx 0 26rpx; color:#99a38d; font-size:22rpx; line-height:1.8; }
 .history-title { display:block; color:#718967; font-size:25rpx; }
 .history-date { display:block; margin-top:8rpx; color:#a4ad98; font-size:21rpx; }

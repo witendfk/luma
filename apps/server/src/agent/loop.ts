@@ -46,6 +46,7 @@ import { observeToolProgress } from './progress';
 import { recordLearningCompletion, recordLearningRecap } from '../services/summary-card';
 import { savePracticeFeedback } from '../services/practice-feedback';
 import { questionCollectionOffer, requestedCollection } from '../services/question-offer';
+import { queueRequestedKnowledgeNote } from '../services/requested-knowledge-note';
 import { wrapUpCollectionOffers, pendingPracticeClosure, practiceClosureOffer } from '../services/practice-wrap-up';
 import { teachingReplySystem, teachingReplyTools, usesTeachingReplyPolicy } from './teaching-reply';
 import { ReplyTranscript } from './reply-transcript';
@@ -504,6 +505,7 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
           if (diagram.success) inlineDiagrams.push(await presentDiagram(diagram.data));
         }
         const nextStatus = taskFrame.practiceWrapUp || reply.disposition === 'finish' ? 'completed' : 'waiting_user';
+        let noteRequest: Awaited<ReturnType<typeof queueRequestedKnowledgeNote>> = null;
         let route: Awaited<ReturnType<typeof saveLearningUpdate>> = null;
         let completion: Awaited<ReturnType<typeof recordLearningCompletion>> = null;
         const missingLearning = !taskFrame.practiceWrapUp && !requiresEvidence && !isAnswerClarification(reply)
@@ -586,6 +588,14 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
               conversationId: run.conversationId, revisionId: run.subjectRevisionId, subjectId: run.subjectId,
               userId: conversation.userId, candidate: reply.summaryOffer });
           }
+          if (!isAnswerClarification(reply) && !serviceText && run.subjectRevisionId && taskFrame.contentProfile?.id === 'math') {
+            noteRequest = await queueRequestedKnowledgeNote(tx, { userId: conversation.userId, conversationId: run.conversationId,
+              revisionId: run.subjectRevisionId, runId, userMessageId: run.userMessageId, request: reply.knowledgeNoteRequest });
+            if (noteRequest) {
+              data.content = { ...data.content as object, knowledgeNoteRequest: noteRequest } as Prisma.InputJsonValue;
+              await tx.message.update({ where: { id: savedMessage.id }, data: { content: data.content } });
+            }
+          }
           if (completion) await tx.message.update({ where: { id: savedMessage.id }, data: {
             content: { ...data.content as object, learningCompletion: completion } as Prisma.InputJsonValue } });
           if (!serviceText) await updateStage(tx, run.conversationId, policy, taskFrame);
@@ -616,6 +626,8 @@ export async function drive(runId: string, emit?: EventEmitter, signal?: AbortSi
         }
         break;
         }
+        const queuedNote = noteRequest as Awaited<ReturnType<typeof queueRequestedKnowledgeNote>>;
+        if (queuedNote) emit?.({ type: 'job.created', runId, jobId: queuedNote.jobId, artifactId: queuedNote.artifactId, artifactType: 'summary_card' });
         if (route) emit?.({ type: 'route.updated', runId, route });
         if (completion) emit?.(completion);
         const committedTail = publicText.startsWith(transcript.text) ? publicText.slice(transcript.text.length) : '';

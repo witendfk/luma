@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ErrorCode } from '@luma/shared';
 import { db } from './db';
 import { env } from './env';
@@ -121,4 +121,19 @@ export async function getMe(userId: string) {
     where: { id: userId },
     select: { id: true, nickname: true, avatarUrl: true, createdAt: true },
   });
+}
+
+
+/** A separate browser identity for each issued access code; never accepts a WeChat openid. */
+export async function webLogin(code: string): Promise<LoginResult> {
+  const codes = (env().LUMA_WEB_ACCESS_CODES ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  if (!codes.length) throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '浏览器体验入口暂未开放，请联系演示者', 503, false);
+  const supplied = Buffer.from(sha256(code.trim()), 'hex');
+  const matched = codes.find(value => timingSafeEqual(supplied, Buffer.from(sha256(value), 'hex')));
+  if (!matched) throw new ApiError(ErrorCode.UNAUTHENTICATED, '体验码不正确，请重新输入', 401, false);
+  const openid = `web:${sha256(matched)}`;
+  const user = await db.user.upsert({ where: { openid }, update: {}, create: { openid } });
+  const session = await issueSession(user.id);
+  await pruneSessions(user.id);
+  return session;
 }

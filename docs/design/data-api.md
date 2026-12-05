@@ -63,6 +63,7 @@
 | 接口 | 用途 |
 | --- | --- |
 | `POST /auth/wechat/login` | 服务端校验小程序登录 code，签发应用会话凭据 |
+| `POST /auth/web/login` | H5 演示体验码登录；服务端校验配置中的个人体验码，复用应用会话凭据；未配置时不开放 |
 | `GET /auth/me`、`POST /auth/logout` | 当前账号、退出 |
 | `POST /uploads`、`POST /uploads/:id/complete` | 获取受限上传地址，确认文件有效并可引用 |
 | `GET /conversations`、`POST /conversations` | 最近或归档列表、创建会话 |
@@ -322,3 +323,15 @@ PracticeAttempt.flowVersion区分旧自评和新对话流程；PracticeAnswer.as
 练习结束确认按钮使用TurnRequest.practiceWrapUp及attemptId，服务端按轮次派生唯一requestId，校验本人、当前来源版本与summary阶段并快照最终反馈。GET /practice-attempts/:id/wrap-up只读取已有收尾run/message供重进定位；没有学生明确确认时只读，不调用turn。最后一道题评价事务验证全轮有效反馈后写消息practiceClosureOffer；自然语言确认由respond.practiceClosure提交action及studentQuote，校验本轮原话和本人当前未收尾轮次后，同次主回复采用快照收尾。GET和按钮去重也识别自然语言确认的run。TaskFrame.practiceWrapUp固定allCorrect、题目、最终作答、帮助来源及可收藏候选；旧反馈从其run学生消息恢复补答。收尾模型只读该快照，不重放历史错稿，不更新路线或创建材料。回复存practiceWrapUp.attemptId及含真实题干的collectionOffers数组，收藏候选须来自本轮已正确且获得帮助的题，并二次排除已收藏/已邀请。失败显式重试沿用原学生消息与快照；重复进入只读恢复。
 
 CollectionEntry.collectionKey按原学习对象ID、exercise:题ID或check:验证题ID唯一，source保留服务端解析的题干、知识点、来源版本及作答引用。迁移将旧收藏key填回subjectId，保留数据。/collections/:key复用增删查改接口，所有来源先校验账号所有权；具体题目收藏不退化为整段会话。
+
+### 明确文字请求的知识手记
+
+respond.knowledgeNoteRequest携带studentQuote、objective及同知识点sourceMessageIds；语义由本次主模型理解，不做关键词模板路由。queueRequestedKnowledgeNote在当前运行事务内校验学生引文、本人当前已确认对象版本及已讲消息来源，生成固定SummarySource和sourceHash，按同版本同主题同来源去重；trigger=student_request、delivery=background、confirmationMessageId绑定实际学生授权，任务卡归属本次run。无路线也可整理已讲知识，不产生LearningCompletedEvent或改变掌握评价。worker付款构图前再次校验请求与来源，使用既有分格渲染引擎；重试保留原快照且不锁输入。普通学习数据的recentPracticeResults投影本人当前版本最新轮次的有效反馈与帮助来源，不泄漏参考答案，避免以旧待作答历史覆盖已完成记录。knowledgeNoteSources只供模型选择本知识点来源，不自动整段聊天入卡。
+
+知识卡设计使用knowledgeNoteSourcePrompt投影知识范围与已讲来源，不将判分/作答快照作为设计任务目录；数据库完整payload不删改。明确请求的sourceHash包含KNOWLEDGE_NOTE_POLICY_VERSION，同策略同主题同来源仍幂等，新内容策略下学生新请求可创建新版，不覆盖旧手记。
+
+知识手记语义协议中pitfall为可选，panels允许仅text/formula，graphic/relationship都不是必填；旧发布成果不改写。render v6统一知识笔记字号层级和轻量小节导航编号、按真实分格高度自然填充双栏，按实际内容自然撑高，保留原尺寸。可选graphic数据的校验诊断保留panels/element/graphic完整路径，便于一次有限修正。
+
+relationship.links.connector支持arrow/line/none，默认line，不由程序替所有关系添加箭头。prose格式检查拦截JSON误转义导致的控制字符与跨行行内公式，诊断保留具体字段路径；不重写公式数学内容，不执行答案验算。错误沿用既有一次有限结构修正。该检查不涉及文本框宽高或画布比例。
+
+normalizeNoteCandidate仅对完整relationship误包在graphic字段的等价结构展开容器；有额外冲突字段或节点/连线不合法时不适配，不推断内容。显式原卡重试时，未发生render失败且适配后合法的candidate直接本地绘制，不重新调用模型，原草稿和诊断保留。

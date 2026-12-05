@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { ref } from 'vue';
 import { onLoad, onUnload } from '@dcloudio/uni-app';
 import { request } from '@/utils/request';
@@ -7,10 +8,10 @@ import { getToken, sessionVersion } from '@/utils/token';
 import { previewAttachment } from '@/utils/attachments';
 import CollectionAction from '@/components/CollectionAction.vue';
 import LumaIcon from '@/components/LumaIcon.vue';
-interface Card { title: string; overview: string; points: Array<{ title: string; text: string }>; pitfall: string; source?: { artifactId?: string } }
+interface Card { title: string; overview: string; points: Array<{ title: string; text: string }>; pitfall?: string; source?: { artifactId?: string } }
 const card = ref<Card | null>(null), image = ref(''), loading = ref(true), error = ref(''), subjectId = ref('');
 let artifactId = '', conversationId = '', alive = true, epoch = 0;
-const height = uni.getSystemInfoSync().windowHeight;
+const { pageStyle } = usePageViewport();
 onLoad((query) => { artifactId = query?.artifactId ?? ''; void load(); });
 onUnload(() => { alive = false; epoch++; });
 async function load(): Promise<void> {
@@ -37,13 +38,13 @@ function source(): void {
 }
 </script>
 <template>
-  <view class="summary-page" :style="{ height: height + 'px' }">
+  <view class="summary-page" :style="pageStyle">
     <CollectionAction v-if="subjectId && card" :subject-id="subjectId" label="收藏知识点" />
     <view v-if="loading" class="state"><view class="ring" /><text>正在打开知识手记…</text></view>
     <view v-else-if="error" class="state"><text>{{ error }}</text><button @tap="load">重新加载</button></view>
     <scroll-view v-else-if="card" class="summary-scroll" scroll-y>
       <view class="sheet"><text class="eyebrow">LEARNING SKETCHBOOK</text><text class="title">{{ card.title }}</text>
-        <view class="image-card" @tap="zoom"><image class="summary-image" :src="image" mode="widthFix" @error="error = '图片未能显示，请重新加载'" /><view class="zoom-note"><LumaIcon name="photo" :size="13" /><text>点击放大 · 查看完整图解</text></view></view>
+        <view class="image-card" @tap="zoom"><image class="summary-image" :src="image" mode="widthFix" @error="error = '图片未能显示，请重新加载'" /><view class="zoom-note"><LumaIcon name="photo" :size="13" /><text>点击放大 · 查看完整手记</text></view></view>
         <button class="source" @tap="source"><text>{{ card.source?.artifactId ? '回看来源讲解' : '回到本次学习对话' }}</text><LumaIcon name="arrow-diagonal" :size="14" /></button>
       </view>
     </scroll-view>

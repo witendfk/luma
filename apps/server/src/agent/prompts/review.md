@@ -16,4 +16,5 @@
 
 ## 输出结构
 
-pass / fail + 逐项问题清单（每条注明位置与修改建议）。
+只输出一个合法 JSON 对象：{"pass":true,"issues":[]} 或 {"pass":false,"issues":["位置、实质问题与最小修改建议"]}。
+pass 必须是 JSON 布尔值，不能用字符串、单词 fail 或自然语言报告代替；通过时 issues 为空数组。不在 JSON 前后添加正文、Markdown 或推理过程。

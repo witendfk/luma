@@ -18,7 +18,8 @@ export type SummarySource = z.infer<typeof SummarySource>;
 export function canRetrySummaryFailure(type: string, error: { code?: string } | null | undefined, payload: unknown): boolean {
   if (type !== 'summary_card') return false;
   if (error?.code === 'MODEL_UNAVAILABLE') return true;
-  const saved = payload as { trigger?: string; source?: unknown; completion?: { nodeId?: string; evaluationId?: string } } | null;
+  const saved = payload as { trigger?: string; source?: unknown; confirmationMessageId?: string; studentQuote?: string; completion?: { nodeId?: string; evaluationId?: string } } | null;
+  if (saved?.trigger === 'student_request') return error?.code === 'INTERNAL' && Boolean(saved.confirmationMessageId && saved.studentQuote) && SummarySource.safeParse(saved.source).success;
   return error?.code === 'INTERNAL' && saved?.trigger === 'verified_understanding'
     && Boolean(saved.completion?.nodeId && saved.completion.evaluationId) && SummarySource.safeParse(saved.source).success;
 }

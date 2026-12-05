@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import PreviewNotice from '@/components/PreviewNotice.vue';
 import { onShow } from '@dcloudio/uni-app';
 import { ref } from 'vue';
@@ -27,10 +28,11 @@ async function restore(id: string): Promise<void> {
     if (session === sessionVersion()) uni.showToast({ title: err instanceof Error ? err.message : '恢复失败，请重试', icon: 'none' });
   }
 }
+const { pageStyle } = usePageViewport();
 </script>
 
 <template>
-  <view class="archive-page">
+  <view class="archive-page" :style="pageStyle">
     <PreviewNotice />
     <view class="intro"><text class="eyebrow">ARCHIVE</text><text class="title">暂时收起，随时拾起。</text><text class="caption">对话和已保存的内容都还在。<br />查看不会恢复，继续提问时会回到最近学习。</text></view>
     <scroll-view class="archive-scroll" scroll-y enhanced :bounces="false" :show-scrollbar="false" @scrolltolower="archive.load(true)">
@@ -49,7 +51,7 @@ async function restore(id: string): Promise<void> {
 </template>
 
 <style scoped>
-.archive-page { display:flex; flex-direction:column; height:100vh; overflow:hidden; background:#f8f7f2; color:#42563e; }
+.archive-page { display:flex; flex-direction:column; overflow:hidden; background:#f8f7f2; color:#42563e; }
 .intro { padding:48rpx 40rpx 32rpx; flex-shrink:0; }
 .eyebrow { display:block; color:#a18d70; font-size:18rpx; letter-spacing:5rpx; }
 .title { display:block; margin:22rpx 0 18rpx; font-family:'Songti SC','STSong',serif; font-size:42rpx; line-height:1.6; }

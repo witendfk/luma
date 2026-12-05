@@ -17,9 +17,9 @@ export const useAuthStore = defineStore('auth', () => {
     avatarUrl.value = null;
   }));
 
-  async function loginWithCode(code: string): Promise<void> {
+  async function loginWithCode(code: string, web = false): Promise<void> {
     const pendingLogin = ++loginVersion;
-    const result = await authApi.login(code);
+    const result = await (web ? authApi.webLogin(code) : authApi.login(code));
     if (pendingLogin !== loginVersion) throw new Error('登录状态已变化，请重试');
     setToken(result.token, result.userId);
     await refreshMe();

@@ -19,5 +19,11 @@
     "usingComponents": true,
     "permission": {},
     "requiredPrivateInfos": []
+  },
+  "h5": {
+    "title": "Luma 学习助手",
+    "router": {
+      "mode": "hash"
+    }
   }
 }

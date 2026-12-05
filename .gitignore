@@ -12,6 +12,7 @@ out/
 .env
 .env.*
 !.env.example
+!apps/miniapp/.env.h5
 *.pem
 
 # 日志

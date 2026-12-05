@@ -22,7 +22,7 @@ test('兼容具体形状重复标签不改数学内容和坐标，冲突标签�
   assert.equal(KnowledgeNote.safeParse(normalizeNoteCandidate(conflict)).success, false);
 });
 
-test('知识手记是有关系图的分区构图，拒绝文字冒充、越界、重叠与不可信结构', () => {
+test('历史坐标版手记保持图示与边界读取兼容，不作为新版必须有图的要求', () => {
   const note = KnowledgeNote.parse(intervalNote);
   assert.equal(note.panels.length, 3);
   for (const change of [
@@ -125,7 +125,7 @@ test('新版分格手记按内容自然撑开，不要求模型填写文字框�
   const { flowNote } = await import('./fixtures/knowledge-note');
   const note = FlowNote.parse(flowNote);
   const short = await render(note);
-  assert.match(short.svg, /marker-end="url\(#relation-arrow\)"/, '知识关系画出真实连线');
+  assert.match(short.svg, /stroke-width="2.5"/, '知识关系画出真实连线，不强制带箭头');
   note.panels[1]!.elements.push({ kind: 'text', text: '这是模型生成的完整说明，必须保留并自然换行。'.repeat(35), emphasis: 'normal' });
   const snapshot = JSON.stringify(note), long = await render(note);
   assert.ok(long.height > short.height, '内容增长时版面随内容增高');
@@ -160,4 +160,85 @@ test('新手记协议没有坐标、字号或画布尺寸；图文关系保留�
     assert.ok(result.png.length > 10000);
     assert.ok(result.svg.includes(title!));
   }
+});
+
+
+test('符号知识关系可独立绘制，数值链缺操作的诊断指明实际分格而非脱离上下文的operations', async () => {
+  const { KnowledgeNote: FlowNote } = await import('../src/jobs/knowledge-note-contract');
+  const { renderKnowledgeNote: render } = await import('../src/lib/knowledge-note-render');
+  const { flowNote } = await import('./fixtures/knowledge-note');
+  const invalid = structuredClone(flowNote) as any;
+  invalid.panels = [{ id: 'relation', title: '概念关系', meaning: '一般关系', span: 'full', frame: 'green', elements: [{ kind: 'graphic', graphic: {
+    kind: 'operation_chain', caption: '图示', nodes: ['aₙ', 'aₙ₊₁', 'aₙ₊₂', '…', 'aₘ'].map(label => ({ label })),
+    operations: [1,2,3].map(() => ({ operator: 'multiply', operand: 2 })),
+  } }] }];
+  const result = FlowNote.safeParse(invalid);
+  assert.equal(result.success, false);
+  if (!result.success) assert.deepEqual(result.error.issues[0]!.path, ['panels', 0, 'elements', 0, 'graphic', 'operations']);
+  const valid = structuredClone(invalid);
+  valid.panels[0].elements = [{ kind: 'relationship', direction: 'across', nodes: ['$a_n$', '$a_m$'],
+    links: [{ from: 0, to: 1, label: '$\\times q^{m-n}$' }] }];
+  const rendered = await render(FlowNote.parse(valid));
+  assert.ok(rendered.png.length > 10000);
+  assert.equal(FlowNote.parse(valid).panels[0]!.elements[0]!.kind, 'relationship');
+});
+
+
+test('知识手记可仅由文字和公式构成，无强制箭头或误区栏，长文自然撑高', async () => {
+  const { KnowledgeNote: FlowNote } = await import('../src/jobs/knowledge-note-contract');
+  const { renderKnowledgeNote: render } = await import('../src/lib/knowledge-note-render');
+  const note = FlowNote.parse({ version: 2, title: '概念之间的联系', takeaway: '核心知识可以脱离具体题目使用。',
+    panels: [{ id: 'concept', title: '适用条件', meaning: '说明成立前提', span: 'full', frame: 'green',
+      elements: [{ kind: 'text', text: '先明确条件，再使用关系。' }, { kind: 'formula', latex: 'a+b=b+a' }] }] });
+  assert.equal(note.pitfall, undefined);
+  const short = await render(note);
+  assert.ok(short.png.length > 10000);
+  assert.doesNotMatch(short.svg, /marker-end=|易错提醒/);
+  const long = await render({ ...note, panels: [{ ...note.panels[0], elements: [{ kind: 'text', text: '这里保留完整的知识说明。'.repeat(80) }] }] });
+  assert.ok(long.height > short.height);
+});
+
+test('知识笔记拒绝行内公式JSON误转义，诊断保留内容路径，正确公式无需重写', async () => {
+  const { KnowledgeNote: FlowNote } = await import('../src/jobs/knowledge-note-contract');
+  const { flowNote } = await import('./fixtures/knowledge-note');
+  const input = structuredClone(flowNote) as any;
+  input.panels[0].elements = [{ kind: 'text', text: '条件 $a_1\neq 0$' }];
+  const bad = FlowNote.safeParse(input);
+  assert.equal(bad.success, false);
+  if (!bad.success) assert.deepEqual(bad.error.issues[0]!.path, ['panels', 0, 'elements', 0, 'text']);
+  input.panels[0].elements[0].text = String.raw`条件 $a_1\neq 0$`;
+  assert.equal(FlowNote.safeParse(input).success, true);
+});
+
+test('分格按真实高度双栏展开，默认联系不加箭头，图示方向由模型指定', async () => {
+  const { renderKnowledgeNote: render } = await import('../src/lib/knowledge-note-render');
+  const { flowNote } = await import('./fixtures/knowledge-note');
+  const input = structuredClone(flowNote) as any;
+  input.panels = [
+    { id: 'left', title: '概念', meaning: '概念', span: 'half', frame: 'green', elements: [{ kind: 'text', text: '完整解释。'.repeat(40) }] },
+    { id: 'right', title: '性质', meaning: '性质', span: 'half', frame: 'open', elements: [{ kind: 'text', text: '简短性质。' }] },
+    { id: 'third', title: '联系', meaning: '联系', span: 'half', frame: 'amber', elements: [{ kind: 'relationship', nodes: ['前提', '结论'], links: [{ from: 0, to: 1 }] }] },
+  ];
+  const plain = await render(input);
+  assert.doesNotMatch(plain.svg, /marker-end=/);
+  input.panels[2].elements[0].links[0].connector = 'arrow';
+  assert.match((await render(input)).svg, /marker-end=/);
+});
+
+test('关系图误放graphic层可等价展开，保留全部公式与关系，不推断残缺或冲突字段', async () => {
+  const { KnowledgeNote: FlowNote, normalizeNoteCandidate: normalize } = await import('../src/jobs/knowledge-note-contract');
+  const { flowNote } = await import('./fixtures/knowledge-note');
+  const raw = structuredClone(flowNote) as any;
+  const relation = { kind: 'relationship', nodes: ['知识前提', '一般结论'], links: [{ from: 0, to: 1, label: '适用关系', connector: 'line' }] };
+  raw.panels[0].elements = [{ kind: 'graphic', graphic: relation }];
+  const snapshot = JSON.stringify(raw);
+  const normalized = FlowNote.parse(normalize(raw));
+  assert.equal(normalized.panels[0]!.elements[0]!.kind, 'relationship');
+  assert.equal(JSON.stringify(raw), snapshot, '不改写已保留草稿');
+  assert.deepEqual((normalized.panels[0]!.elements[0] as any).links, relation.links);
+  raw.panels[0].elements[0].conflictingText = '不得丢弃';
+  assert.equal(FlowNote.safeParse(normalize(raw)).success, false);
+  delete raw.panels[0].elements[0].conflictingText;
+  raw.panels[0].elements[0].graphic.links[0].to = 99;
+  assert.equal(FlowNote.safeParse(normalize(raw)).success, false);
 });

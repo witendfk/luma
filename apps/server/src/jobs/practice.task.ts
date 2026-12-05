@@ -35,7 +35,8 @@ interface PracticeInput {
 /** Production orchestration; SDK injection is server-only for isolated tests. */
 export async function generateReviewedPractice(payload: PracticeInput, opts: {
   system: string; reviewSystem: string; signal: AbortSignal; trace?: JobModelTrace; model?: LanguageModel;
-  onStage: (stage: string, detail?: { practice?: PracticeStructure; issues?: string[] }) => Promise<void>;
+  candidate?: PracticeStructure;
+  onStage: (stage: string, detail?: { practice?: PracticeStructure; issues?: string[]; raw?: string }) => Promise<void>;
 }): Promise<PracticeStructure> {
   const repairBudget = { remaining: 1 };
   const count = payload.count ?? 2;
@@ -55,15 +56,16 @@ export async function generateReviewedPractice(payload: PracticeInput, opts: {
   };
   const shared = { model: opts.model, trace: opts.trace, abortSignal: opts.signal, repairBudget,
     maxOutputTokens: env().PRACTICE_OUTPUT_TOKENS ?? env().MODEL_OUTPUT_TOKENS };
-  let practice = await generateJson({ ...shared, system: opts.system, purpose: 'practice',
+  let practice = opts.candidate ? parse(JSON.stringify(opts.candidate)) : await generateJson({ ...shared, system: opts.system, purpose: 'practice',
     prompt: `${context}\n${format}`, parse, formatCorrections: 1,
-    onFormatError: async (issues) => opts.onStage('修正题组格式', { issues }) });
+    onFormatError: async (issues, detail) => opts.onStage('修正题组格式', { issues, raw: detail.raw }) });
   for (let attempt = 0; attempt < 2; attempt++) {
     opts.signal.throwIfAborted();
     await opts.onStage(attempt ? '再次复算复核' : '复算复核', { practice });
     const review = await generateJson({ ...shared, system: opts.reviewSystem, purpose: 'practice_review',
       prompt: `${context}\n独立复算每题，检查条件完整可解、题干答案解析一致及训练范围。\n题组：${JSON.stringify(practice)}\n输出{"pass":boolean,"issues":string[]}；每个问题注明题号、具体错误与最小修复建议。`,
-      parse: parseReview });
+      parse: parseReview, formatCorrections: 1,
+      onFormatError: async (issues, detail) => opts.onStage('修正题组复核格式', { practice, issues, raw: detail.raw }) });
     if (review.pass && !review.issues.length) return practice;
     const issues = review.issues.length ? review.issues : ['复核没有确认通过；重新独立求解并检查各题条件、答案及解析。'];
     await opts.onStage('记录题组问题', { practice, issues });
@@ -110,15 +112,20 @@ export async function practiceTask(lease: JobLease): Promise<void> {
         })),
       };
     } else {
-      const diagnostics: Array<{ stage: string; issues: string[] }> = [];
+      const checkpoint = job.draftCheckpoint as { practice?: unknown; diagnostics?: Array<{ stage: string; issues: string[]; raw?: string; rawTruncated?: boolean }> } | null;
+      const parsedCandidate = Practice.safeParse(checkpoint?.practice);
+      const candidate = parsedCandidate.success && parsedCandidate.data.exercises.length === (payload.count ?? 2) ? parsedCandidate.data : undefined;
+      const diagnostics = [...(checkpoint?.diagnostics ?? [])];
       practice = await generateReviewedPractice(payload, {
+        candidate,
         trace: { jobId: lease.jobId, workerId: lease.workerId },
         signal: AbortSignal.timeout(Math.max(1, (job.deadlineAt?.getTime() ?? Date.now() + env().JOB_TOTAL_MS) - Date.now())),
         system: await loadTeachingTaskPrompt('practice', profile),
         reviewSystem: await loadTeachingReviewPrompt(profile, 'practice'),
         onStage: async (stage, detail) => {
           await touchJob(lease, stage);
-          if (detail?.issues) diagnostics.push({ stage, issues: detail.issues });
+          if (detail?.issues) diagnostics.push({ stage, issues: detail.issues,
+            ...(detail.raw === undefined ? {} : { raw: detail.raw.slice(0, 24000), rawTruncated: detail.raw.length > 24000 }) });
           const saved = await db.generationJob.updateMany({ where: { id: lease.jobId, status: 'running', leasedBy: lease.workerId, leasedUntil: { gt: new Date() } },
             data: { draftCheckpoint: { stage, ...(detail?.practice ? { practice: detail.practice } : {}), diagnostics } as unknown as Prisma.InputJsonValue } });
           if (saved.count !== 1) throw new JobLeaseLostError();

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { computed, ref, onScopeDispose } from 'vue';
 import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app';
 import { pageQueryValue } from '@/utils/query';
@@ -81,9 +82,10 @@ async function mutateRemoval(restore = false): Promise<void> {
   finally { if (alive && session === sessionVersion()) busy.value = false; }
 }
 function viewRound(artifactId: string, roundId: string): void { remember(); historyOpen.value = false; uni.navigateTo({ url: `/pages/practice/index?artifactId=${encodeURIComponent(artifactId)}&attemptId=${encodeURIComponent(roundId)}` }); }
+const { pageStyle } = usePageViewport();
 </script>
 <template>
-  <view class="detail-page">
+  <view class="detail-page" :style="pageStyle">
     <view v-if="loading" class="unavailable"><text>正在找回学习记录…</text></view>
     <view v-else-if="error || !item" class="unavailable"><text>{{ error || '这条记录暂时无法打开' }}</text><button class="quiet text-action" @tap="load">重新加载</button></view>
     <scroll-view v-else class="detail-scroll" scroll-y enhanced :bounces="false" :show-scrollbar="false">
@@ -102,11 +104,11 @@ function viewRound(artifactId: string, roundId: string): void { remember(); hist
         <view class="footer-links"><button class="quiet back-chat" @tap="openChat">回到原对话<LumaIcon name="arrow-diagonal" :size="13" /></button><button v-if="!item.removedAt" class="quiet remove" :disabled="busy" @tap="remove">移除收藏</button></view>
       </view>
     </scroll-view>
-    <view v-if="historyOpen" class="history-layer"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="section-head"><text class="section-label">练习轮次</text><button class="quiet close-history" aria-label="关闭练习轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><scroll-view scroll-y class="history-list"><button v-for="round in rounds" :key="round.id" class="quiet history-item" @tap="viewRound(round.artifactId, round.id)"><view><text>{{ round.label }}{{ round.historicalMaterial ? ' · 历史材料' : '' }}</text><text class="history-date">{{ date(round.createdAt) }} · {{ round.exerciseCount }} 题</text></view><text>{{ round.status }}</text></button></scroll-view></view></view>
+    <view v-if="historyOpen" class="history-layer luma-overlay"><view class="scrim" @tap="historyOpen = false" /><view class="history-sheet"><view class="section-head"><text class="section-label">练习轮次</text><button class="quiet close-history" aria-label="关闭练习轮次" @tap="historyOpen = false"><LumaIcon name="close" :size="18" /></button></view><scroll-view scroll-y class="history-list"><button v-for="round in rounds" :key="round.id" class="quiet history-item" @tap="viewRound(round.artifactId, round.id)"><view><text>{{ round.label }}{{ round.historicalMaterial ? ' · 历史材料' : '' }}</text><text class="history-date">{{ date(round.createdAt) }} · {{ round.exerciseCount }} 题</text></view><text>{{ round.status }}</text></button></scroll-view></view></view>
   </view>
 </template>
 <style scoped>
-.detail-page { display:flex; flex-direction:column; height:100vh; overflow:hidden; background:#f8f7f2; color:#42573e; }
+.detail-page { display:flex; flex-direction:column; overflow:hidden; background:#f8f7f2; color:#42573e; }
 .quiet { margin:0; padding:0; border:0; background:transparent; border-radius:0; line-height:1.7; font-weight:400; }
 .quiet::after { border:0; }
 .detail-scroll { flex:1; height:0; min-height:0; }
@@ -146,7 +148,7 @@ function viewRound(artifactId: string, roundId: string): void { remember(); hist
 .scrim { position:absolute; inset:0; background:rgba(38,51,40,.24); }
 .history-sheet { position:absolute; bottom:0; left:0; right:0; padding:26rpx 38rpx max(36rpx,env(safe-area-inset-bottom)); border-radius:28rpx 28rpx 0 0; background:#fafbf7; }
 .close-history { display:flex; align-items:center; justify-content:center; width:80rpx; height:80rpx; }
-.history-list { max-height:50vh; }
+.history-list { max-height:50vh; max-height:calc(var(--luma-viewport-height, 100vh) * .5); }
 .history-item { display:flex; align-items:center; justify-content:space-between; width:100%; padding:26rpx 0; border-top:1rpx solid #e1e7d8; color:#7f936f; font-size:23rpx; }
 .link-text { min-width:0; }
 .link-copy { min-width:0; flex:1; padding-right:24rpx; }

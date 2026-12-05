@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
+import { navigateStudyPage, rememberStudyPage, takeStudyReturn } from '@/utils/study-navigation';
 import { UI_MOCK } from '@/config';
 import { useNotebookPreviewStore } from '@/stores/notebook-preview';
 import AttachmentStrip from '@/components/AttachmentStrip.vue';
@@ -58,7 +60,7 @@ function continueRoute(objective: string): void {
   scrollToEnd();
 }
 const notebook = useNotebookPreviewStore();
-onShow(() => { pageActive = true; scheduleRealRecognition(); if (UI_MOCK) { notebook.refresh(); syncPreview(); beginRecognition(); } else if (store.currentId && !store.generating) void store.refresh().then(() => { saved.value = false; }).catch(() => { /* Keep current content; explicit reload remains available. */ }); });
+onShow(() => { pageActive = true; const returned = takeStudyReturn(); if (returned) { void loadChat(returned); return; } scheduleRealRecognition(); if (UI_MOCK) { notebook.refresh(); syncPreview(); beginRecognition(); } else if (store.currentId && !store.generating) void store.refresh().then(() => { saved.value = false; }).catch(() => { /* Keep current content; explicit reload remains available. */ }); });
 const isSaved = computed(() => UI_MOCK ? notebook.records.some((row) => row.id === (activeTopic.value?.id ?? store.currentId) && row.collected) : (saved.value || store.subjects.some((row) => row.id === store.activeSubjectId && row.collected)));
 const previewStudy = ref(false);
 const previewMeta = ref<PreviewRecord | null>(null);
@@ -112,8 +114,8 @@ const processOpen = ref(false);
 const editorError = ref('');
 const summaryOpen = ref(false);
 const focused = ref(false);
-const pageHeight = uni.getSystemInfoSync().windowHeight;
 const keyboardHeight = ref(0);
+const { pageStyle } = usePageViewport(keyboardHeight);
 const scrollTarget = ref('');
 const followOutput = ref(true), newOutput = ref(false);
 const instance = getCurrentInstance();
@@ -167,7 +169,9 @@ const confirmLabel = computed(() => store.subject?.content.intent === 'practice'
 onHide(() => { if (!UI_MOCK) void store.saveDraft(draft.value).catch(() => { store.error = '草稿暂未保存，请重试'; }); pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); clearTimeout(scrollTimer); scrollTimer = undefined; });
 // 离开页面前先存一次草稿：只存属于当前会话的，失败静默。
 onUnload(() => { pageActive = false; clearTimeout(recognitionTimer); clearTimeout(realRecognitionTimer); clearTimeout(scrollTimer); scrollTimer = undefined; if (!UI_MOCK && ownsDraft(draftOwner, store.currentId)) void store.saveDraft(draft.value).catch(() => {}); if (!previewStudy.value) store.stopStream(); });
-onLoad(async (query) => {
+onLoad((query) => { void loadChat(query ?? {}); });
+async function loadChat(query: Record<string, string | undefined>): Promise<void> {
+  const page = getCurrentPages().at(-1);
   try {
     if (query?.id) {
       await openLearning(query.id, query.topic);
@@ -214,7 +218,8 @@ onLoad(async (query) => {
     }
     else { store.reset(); if (query?.text) await store.send(decodeURIComponent(query.text), undefined, query.type === 'knowledge' ? 'knowledge' : 'question', query.intent === 'practice' ? 'practice' : query.intent === 'knowledge' ? 'knowledge' : 'question'); }
   } catch (err) { store.error = err instanceof Error ? err.message : '对话加载失败'; }
-});
+  finally { if (store.currentId) rememberStudyPage({ ...query, id: store.currentId }, page); }
+}
 async function showSavedMessage(id: string): Promise<void> {
   while (!store.messages.some(message => message.id === id) && store.olderCursor) {
     const cursor = store.olderCursor;
@@ -287,7 +292,7 @@ async function onSend(): Promise<void> {
       if (!pageActive || session !== sessionVersion()) return;
       if (found.status !== 'none') {
         draft.value = ''; endFocus();
-        if (found.status === 'succeeded' && found.artifactId) uni.navigateTo({ url: `/pages/practice/index?artifactId=${encodeURIComponent(found.artifactId)}` });
+        if (found.status === 'succeeded' && found.artifactId) navigateStudyPage(`/pages/practice/index?artifactId=${encodeURIComponent(found.artifactId)}`);
         else { await store.refresh(); targetJobId.value = found.jobId; focusMaterial(); }
         return;
       }
@@ -321,11 +326,13 @@ async function onStop(): Promise<void> {
 }
 function newChat(): void { menuOpen.value = false; uni.switchTab({ url: '/pages/home/index', success: () => uni.$emit('luma:new-chat') }); }
 function endFocus(): void { exerciseFocus.value = null; lessonFocus.value = null; preparedAction = undefined; preparedQuestion = ''; preparedPracticeMode = undefined; }
+function finishFocus(): void {
+  endFocus();
+  if (store.currentId) navigateStudyPage(`/pages/chat/index?id=${encodeURIComponent(store.currentId)}&topic=${encodeURIComponent(store.activeSubjectId ?? '')}`, true);
+}
 function returnToPractice(): void {
   const focus = exerciseFocus.value; if (!focus) return;
-  const pages = getCurrentPages();
-  if (pages[pages.length - 2]?.route === 'pages/practice/index') uni.navigateBack();
-  else uni.redirectTo({ url: `/pages/practice/index?artifactId=${encodeURIComponent(focus.artifactId)}&attemptId=${encodeURIComponent(focus.attemptId)}` });
+  navigateStudyPage(`/pages/practice/index?artifactId=${encodeURIComponent(focus.artifactId)}&attemptId=${encodeURIComponent(focus.attemptId)}`, true);
 }
 function returnToLesson(): void {
   if (!lessonFocus.value) return;
@@ -366,7 +373,7 @@ async function choosePart(index: number): Promise<void> {
 
 function openTask(task: MaterialTaskView): void {
   if (!task.artifactId || task.status !== 'succeeded') return;
-  uni.navigateTo({ url: `/pages/${task.type === 'exercise_set' ? 'practice' : task.type === 'summary_card' ? 'summary-card' : 'reader'}/index?artifactId=${encodeURIComponent(task.artifactId)}&conversationId=${encodeURIComponent(store.currentId ?? '')}` });
+  navigateStudyPage(`/pages/${task.type === 'exercise_set' ? 'practice' : task.type === 'summary_card' ? 'summary-card' : 'reader'}/index?artifactId=${encodeURIComponent(task.artifactId)}&conversationId=${encodeURIComponent(store.currentId ?? '')}`);
 }
 async function retryTask(task: MaterialTaskView): Promise<void> {
   if (!task.jobId) return;
@@ -461,11 +468,11 @@ function simulate(): void {
 
 <template>
   <StudyDiscussion v-if="previewStudy" />
-  <view v-else class="chat-page" :style="{ height: Math.max(250, pageHeight - keyboardHeight) + 'px' }">
+  <view v-else class="chat-page" :style="pageStyle">
     <LearningHeader :title="store.title || '新建对话'" @menu="menuOpen = true" @new="newChat" />
     <PreviewNotice />
-    <view v-if="exerciseFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(exerciseFocus.heading) }}</text><view><button @tap="returnToPractice">返回练习</button><button @tap="endFocus">结束追问</button></view></view>
-    <view v-else-if="lessonFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(lessonFocus.heading) }}</text><view><button @tap="returnToLesson">返回讲解</button><button @tap="endFocus">结束追问</button></view></view>
+    <view v-if="exerciseFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(exerciseFocus.heading) }}</text><view><button @tap="returnToPractice">返回练习</button><button @tap="finishFocus">结束追问</button></view></view>
+    <view v-else-if="lessonFocus" class="focus-note"><text>正在讨论 · {{ studyPreview(lessonFocus.heading) }}</text><view><button @tap="returnToLesson">返回讲解</button><button @tap="finishFocus">结束追问</button></view></view>
     <TopicNavigator v-if="topicNavigation && (!previewMeta || previewMeta.recognition === 'ready')" :root="topicNavigation" :disabled="store.generating || store.waitingJob || switchingTopic || store.editingSubject || busy" @select="selectTopic" @all="learnAll" />
     <view class="task-toolbar">
       <text class="stage">{{ previewMeta && previewMeta.recognition !== 'ready' ? '先读取图片，再核对内容' : status }}</text>

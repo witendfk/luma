@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { studyPreview } from '@/utils/study-content';
 import AttachmentStrip from '@/components/AttachmentStrip.vue';
 import { chooseAttachments, MAX_IMAGES, type LocalAttachment } from '@/utils/attachments';
@@ -169,10 +170,11 @@ function openConversation(id: string): void {
   menuOpen.value = false;
   uni.navigateTo({ url: `/pages/chat/index?id=${id}`, fail: () => { navigating.value = false; uni.showToast({ title: '打开对话失败，请重试', icon: 'none' }); } });
 }
+const { pageStyle } = usePageViewport();
 </script>
 
 <template>
-  <view class="home-page">
+  <view class="home-page" :style="pageStyle">
     <LearningHeader @menu="menuOpen = true" @new="newChat" />
     <PreviewNotice />
     <scroll-view class="home-content" scroll-y enhanced :bounces="false" :show-scrollbar="false" :scroll-top="contentScrollTop">
@@ -210,7 +212,7 @@ function openConversation(id: string): void {
 </template>
 
 <style scoped lang="scss">
-.home-page { display:flex; flex-direction:column; height:100vh; overflow:hidden; box-sizing:border-box; background:#f8f7f2; color:#354a37; }
+.home-page { display:flex; flex-direction:column; overflow:hidden; box-sizing:border-box; background:#f8f7f2; color:#354a37; }
 .home-content { flex:1; height:0; min-height:0; }
 .home-page button { margin:0; padding:0; border:0; background:transparent; line-height:1.5; font-weight:400; }
 .home-page button::after { border:0; }

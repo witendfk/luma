@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
+import { navigateStudyPage, rememberStudyPage } from '@/utils/study-navigation';
+import { useConversationStore } from '@/stores/conversation';
 import { computed, getCurrentInstance, nextTick, onScopeDispose, ref } from 'vue';
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app';
 import { UI_MOCK } from '@/config';
@@ -26,9 +29,13 @@ const loading = ref(true), error = ref(''), directoryOpen = ref(false);
 const document = ref<Document | null>(null);
 const job = ref<JobView | null>(null), retrying = ref(false);
 const openingPractice = ref(false);
+const practiceJob = ref<JobView | null>(null), practiceError = ref('');
+const practicePending = computed(() => openingPractice.value || ['queued', 'running'].includes(practiceJob.value?.status ?? ''));
+const tutor = useConversationStore();
+let practiceTimer: ReturnType<typeof setTimeout> | undefined;
 const draftOnly = computed(() => !!job.value && job.value.status !== 'succeeded');
 const scrollTarget = ref(''), activeSection = ref('');
-const pageHeight = uni.getSystemInfoSync().windowHeight;
+const { pageStyle } = usePageViewport();
 const instance = getCurrentInstance();
 let artifactId = '', jobId = '', conversationId = '', scope = 'preview-quadratic', alive = true, visible = true;
 let jobTimer: ReturnType<typeof setTimeout> | undefined;
@@ -131,14 +138,15 @@ async function retryLesson(): Promise<void> {
   } catch (err) { if (alive && session === sessionVersion()) error.value = err instanceof Error ? err.message : '重试未能开始'; }
   finally { retrying.value = false; }
 }
-onLoad((query) => { scope = query?.scope ?? ''; artifactId = query?.artifactId ?? ''; jobId = query?.jobId ?? ''; conversationId = query?.conversationId ?? ''; requestedSection = query?.sectionId ?? ''; void load(); });
+onLoad((query) => { scope = query?.scope ?? ''; artifactId = query?.artifactId ?? ''; jobId = query?.jobId ?? ''; conversationId = query?.conversationId ?? ''; requestedSection = query?.sectionId ?? ''; rememberStudyPage({ artifactId }); void load(); });
 onShow(() => {
   visible = true;
+  if (practiceJob.value && ['queued', 'running'].includes(practiceJob.value.status)) schedulePractice();
   if (jobId && job.value && ['queued', 'running'].includes(job.value.status)) void loadJob();
   if (preview.value) { study.restore(scope, previewExampleKey(scope)); study.endFocus(); if (document.value) { activeSection.value = study.sectionId; void nextTick(() => jump(activeSection.value)); } }
 });
-onHide(() => { visible = false; clearTimeout(scrollTimer); clearTimeout(jobTimer); remember(); void flushPosition(); });
-onUnload(() => { alive = false; uni.$off('luma:reader-revision', receiveRevision); clearTimeout(scrollTimer); clearTimeout(jobTimer); clearTimeout(saveTimer); });
+onHide(() => { visible = false; clearTimeout(practiceTimer); clearTimeout(scrollTimer); clearTimeout(jobTimer); remember(); void flushPosition(); });
+onUnload(() => { alive = false; clearTimeout(practiceTimer); uni.$off('luma:reader-revision', receiveRevision); clearTimeout(scrollTimer); clearTimeout(jobTimer); clearTimeout(saveTimer); });
 onScopeDispose(onSessionCleared(() => { alive = false; document.value = null; job.value = null; error.value = '请重新登录后继续阅读'; loading.value = false; clearTimeout(scrollTimer); clearTimeout(jobTimer); }));
 function jump(id: string): void {
   if (!document.value?.sections.some((item) => item.id === id)) return;
@@ -184,29 +192,62 @@ function ask(section: Section, example: boolean): void {
 }
 async function practice(): Promise<void> {
   if (!preview.value) {
-    if (draftOnly.value || openingPractice.value || !document.value || !artifactId) return;
+    if (draftOnly.value || practicePending.value || !document.value || !artifactId) return;
     openingPractice.value = true;
     const session = sessionVersion(), sourceId = artifactId, version = document.value.version;
     try {
-      const existing = await getLessonPractice(sourceId, version);
+      let existing = await getLessonPractice(sourceId, version);
       if (!alive || !visible || session !== sessionVersion() || sourceId !== artifactId) return;
       await flushPosition();
-      const base = `/pages/chat/index?id=${encodeURIComponent(conversationId)}&topic=${encodeURIComponent(subjectId)}`;
-      const url = existing.status === 'succeeded' && existing.artifactId
-        ? `/pages/practice/index?artifactId=${encodeURIComponent(existing.artifactId)}`
-        : existing.status !== 'none' ? `${base}&materialJobId=${encodeURIComponent(existing.jobId)}`
-        : `${base}&artifactId=${encodeURIComponent(sourceId)}&artifactVersion=${version}&question=${encodeURIComponent('请根据这份讲解生成两道同知识点练习')}&action=generate_practice&practiceMode=ensure`;
-      uni.navigateTo({ url, fail: () => uni.showToast({ title: '页面未能打开，请重试', icon: 'none' }) });
-    } catch (err) { if (alive && session === sessionVersion()) uni.showToast({ title: err instanceof Error ? err.message : '练习状态暂时不可用，请重试', icon: 'none' }); }
+      practiceError.value = '';
+      if (existing.status === 'none') {
+        if (tutor.generating || tutor.stopping) throw new Error('当前回复还在进行，请稍后再试');
+        if (tutor.currentId !== conversationId) await tutor.open(conversationId);
+        if (tutor.activeSubjectId !== subjectId) await tutor.switchSubject(subjectId, tutor.progress?.draft ?? '');
+        await tutor.send('请根据这份讲解生成两道同知识点练习', 'generate_practice', 'question', undefined, undefined,
+          { artifactId: sourceId, artifactVersion: version, practiceMode: 'ensure' });
+        if (!alive || session !== sessionVersion() || sourceId !== artifactId) return;
+        existing = await getLessonPractice(sourceId, version);
+        if (existing.status === 'none') throw new Error(tutor.error || '练习尚未开始，请重试');
+      }
+      if (existing.status === 'succeeded' && existing.artifactId) {
+        if (visible) navigateStudyPage(`/pages/practice/index?artifactId=${encodeURIComponent(existing.artifactId)}`);
+      } else {
+        practiceJob.value = await getJob(existing.jobId);
+        if (practiceJob.value.status === 'failed') practiceError.value = practiceJob.value.error?.message ?? '练习暂未完成，可以重试';
+        schedulePractice();
+      }
+    } catch (err) { if (alive && session === sessionVersion()) practiceError.value = err instanceof Error ? err.message : '练习状态暂时不可用，请重试'; }
     finally { openingPractice.value = false; }
     return;
   }
   remember(); uni.navigateTo({ url: `/pages/practice/index?preview=1&scope=${encodeURIComponent(scope)}` });
 }
+function schedulePractice(): void {
+  clearTimeout(practiceTimer);
+  if (!alive || !visible || !practiceJob.value || !['queued', 'running'].includes(practiceJob.value.status)) return;
+  const id = practiceJob.value.id, session = sessionVersion();
+  practiceTimer = setTimeout(async () => {
+    try {
+      const state = await getJob(id);
+      if (!alive || !visible || session !== sessionVersion() || practiceJob.value?.id !== id) return;
+      practiceJob.value = state;
+      if (state.status === 'failed') practiceError.value = state.error?.message ?? '练习暂未完成，可以重试';
+      schedulePractice();
+    } catch { if (alive && visible && session === sessionVersion()) practiceError.value = '连接暂时中断，练习会继续准备，请重新连接'; }
+  }, 2000);
+}
+async function retryPractice(): Promise<void> {
+  if (openingPractice.value || !practiceJob.value) return;
+  openingPractice.value = true;
+  try { practiceJob.value = practiceJob.value.status === 'failed' ? await retryJob(practiceJob.value.id) : await getJob(practiceJob.value.id); practiceError.value = ''; schedulePractice(); }
+  catch (err) { practiceError.value = err instanceof Error ? err.message : '重试未能开始'; }
+  finally { openingPractice.value = false; }
+}
 </script>
 
 <template>
-  <view class="reader-page" :style="{ height: pageHeight + 'px' }">
+  <view class="reader-page" :style="pageStyle">
     <view v-if="preview" class="preview-label">交互预览 · 示例讲解与回复 · 仅保存在本机</view>
     <view class="reading-navigation"><view class="tabs"><button :disabled="draftOnly" :class="{ active: tab === 'source' }" @tap="switchTab('source')">原题</button><button :class="{ active: tab === 'lesson' }" @tap="switchTab('lesson')">图文讲解</button></view><button class="directory-button" :disabled="!document || tab !== 'lesson'" aria-label="阅读目录" @tap="directoryOpen = true"><LumaIcon name="menu" :size="18" /></button></view>
     <view v-if="draftOnly" class="generation-note"><text>{{ job?.status === 'failed' ? job.error?.message : ['cancelled', 'superseded'].includes(job?.status ?? '') ? '生成已结束，请返回对话重新整理' : job?.step || '正在整理讲解正文' }}</text><text v-if="document" class="generation-caption">正文草稿 · 尚未完成图文复核</text><button v-if="job?.status === 'failed'" :disabled="retrying" @tap="retryLesson">{{ retrying ? '正在重试…' : '重试生成' }}</button></view>
@@ -228,11 +269,12 @@ async function practice(): Promise<void> {
           <view v-if="section.note" class="insight"><text>{{ section.note }}</text></view>
           <view v-if="!draftOnly" class="section-actions"><button @tap="ask(section, false)">这一步没懂</button><button @tap="ask(section, true)">换个例子</button></view>
         </view>
-        <button v-if="!draftOnly" class="next-step" @tap="practice"><view><text class="next-caption">接下来，试着自己做</text><text class="next-title">试两道同类题<text class="next-meta">同一知识点</text></text></view><LumaIcon name="arrow-diagonal" :size="20" /></button>
+        <button v-if="!draftOnly" class="next-step" :disabled="practicePending" @tap="practice"><view><text class="next-caption">{{ practicePending ? '你可以继续阅读，完成后从这里进入' : '接下来，试着自己做' }}</text><text class="next-title">{{ practicePending ? '练习正在准备中' : practiceJob?.status === 'succeeded' ? '查看配套练习' : '试两道同类题' }}<text class="next-meta">同一知识点</text></text></view><view v-if="practicePending" class="practice-ring" /><LumaIcon v-else name="arrow-diagonal" :size="20" /></button>
+        <view v-if="practiceError" class="practice-error"><text>{{ practiceError }}</text><button v-if="practiceJob" :disabled="openingPractice" @tap="retryPractice">{{ practiceJob.status === 'failed' ? '重试' : '重新连接' }}</button><button v-else :disabled="openingPractice" @tap="practice">重试</button></view>
       </view>
     </scroll-view>
     <view v-if="document && tab === 'lesson'" class="reading-footer"><view><text class="footer-label">正在阅读{{ draftOnly ? '草稿' : '' }}</text><text class="footer-section">{{ studyPreview(currentSection?.heading ?? '') }}</text></view><button v-if="!draftOnly" @tap="currentSection && ask(currentSection, false)">问问这一步<LumaIcon name="arrow-diagonal" :size="13" /></button></view>
-    <view v-if="directoryOpen" class="directory-layer"><view class="scrim" @tap="directoryOpen = false" /><view class="directory"><view class="directory-title"><text>阅读目录</text><button aria-label="关闭目录" @tap="directoryOpen = false"><LumaIcon name="close" :size="18" /></button></view><button v-for="(section, index) in document?.sections" :key="section.id" class="directory-item" :class="{ selected: section.id === activeSection }" @tap="jump(section.id)"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><text>{{ studyPreview(section.heading) }}</text><text v-if="section.id === activeSection">·</text></button></view></view>
+    <view v-if="directoryOpen" class="directory-layer luma-overlay"><view class="scrim" @tap="directoryOpen = false" /><view class="directory"><view class="directory-title"><text>阅读目录</text><button aria-label="关闭目录" @tap="directoryOpen = false"><LumaIcon name="close" :size="18" /></button></view><scroll-view class="directory-list" scroll-y><button v-for="(section, index) in document?.sections" :key="section.id" class="directory-item" :class="{ selected: section.id === activeSection }" @tap="jump(section.id)"><text class="section-number">{{ String(index + 1).padStart(2, '0') }}</text><text>{{ studyPreview(section.heading) }}</text><text v-if="section.id === activeSection">·</text></button></scroll-view></view></view>
   </view>
 </template>
 
@@ -285,9 +327,15 @@ async function practice(): Promise<void> {
 .state button { color:#667e58; min-height:88rpx; font-size:25rpx; }
 .state button.quiet { color:#a0aa94; font-size:22rpx; }
 .directory-layer { position:fixed; inset:0; z-index:120; }
+.practice-ring { width:28rpx; height:28rpx; flex-shrink:0; border:3rpx solid #dce4d3; border-top-color:#718b62; border-radius:50%; animation:practice-spin 1s linear infinite; }
+.practice-error { display:flex; align-items:center; gap:20rpx; color:#9b8267; font-size:23rpx; }
+.practice-error text { flex:1; }
+.practice-error button { flex-shrink:0; padding:20rpx 0; font-size:23rpx; }
+@keyframes practice-spin { to { transform:rotate(360deg); } }
 .scrim { position:absolute; inset:0; background:rgba(38,51,40,.24); }
-.directory { position:absolute; bottom:0; left:0; right:0; padding:32rpx 36rpx max(36rpx,env(safe-area-inset-bottom)); border-radius:32rpx 32rpx 0 0; background:#fdfcf8; }
-.directory-title { display:flex; justify-content:space-between; align-items:center; margin-bottom:22rpx; color:#485e42; font-size:30rpx; }
+.directory { display:flex; flex-direction:column; box-sizing:border-box; max-height:100%; position:absolute; bottom:0; left:0; right:0; padding:32rpx 36rpx max(36rpx,env(safe-area-inset-bottom)); border-radius:32rpx 32rpx 0 0; background:#fdfcf8; }
+.directory-list { min-height:0; max-height:65vh; max-height:calc(var(--luma-viewport-height, 100vh) * .65); }
+.directory-title { flex-shrink:0; display:flex; justify-content:space-between; align-items:center; margin-bottom:22rpx; color:#485e42; font-size:30rpx; }
 .directory-title button { display:flex; align-items:center; justify-content:center; width:80rpx; height:80rpx; }
 .directory-item { display:flex; align-items:center; gap:22rpx; width:100%; padding:24rpx 0!important; text-align:left; color:#97a08d; font-size:27rpx; border-top:1rpx solid #edf0e5!important; }
 .directory-item.selected { color:#4f6c45; }

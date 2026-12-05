@@ -52,6 +52,6 @@ export function deferAnswerJudgment(reply: Extract<AgentStep, { kind: 'respond' 
     ? { reason: understanding.reason, quote: understanding.quote, question } : reply.clarification;
   // A declared misunderstanding cannot still publish a guessed judgment.
   return { ...reply, disposition: 'wait_user' as const, text: question, content: [{type:'paragraph' as const,text:question}],
-    clarification, reasoningSummary: undefined, learning: undefined, teaching: undefined, collectionOffer: undefined, collectionOffers: undefined, collectionRequest: undefined, practiceClosure: undefined,
+    clarification, reasoningSummary: undefined, learning: undefined, teaching: undefined, collectionOffer: undefined, collectionOffers: undefined, collectionRequest: undefined, practiceClosure: undefined, knowledgeNoteRequest: undefined,
     practiceFeedback: reply.practiceFeedback?.verdict === 'unclear' ? reply.practiceFeedback : undefined };
 }

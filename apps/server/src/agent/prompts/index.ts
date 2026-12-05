@@ -7,7 +7,7 @@ import { contentProfileRules, MATH_PROFILE, requireMaterialProfile, type Content
  * 提示词独立维护于代码仓库，运行记录保存所用版本（设计文档 §5.1）。
  * 结构：system.md 公共规则 + 各任务规则文件；每轮按任务装配。
  */
-export const PROMPT_VERSION = '0.15.3';
+export const PROMPT_VERSION = '0.15.7';
 
 /**
  * 资源目录依次尝试两处，取第一个存在的：

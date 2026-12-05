@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import type { RecognitionView } from '@luma/shared';
 import { actOnRecognition, getRecognition, previewRemoteAttachments, startRecognition } from '@/api/uploads';
@@ -9,6 +10,7 @@ const props = defineProps<{ open: boolean; conversationId: string; subjectRevisi
 const emit = defineEmits<{ (e: 'close'): void; (e: 'apply', text: string, mode: 'append' | 'replace'): void }>();
 const job = ref<RecognitionView | null>(null), text = ref(''), loadedJob = ref(''), error = ref('');
 const pending = ref(false), editing = ref(false), mode = ref<'append' | 'replace'>('append'), keyboard = ref(0);
+const { keyboardInset } = usePageViewport(keyboard);
 const scope = computed(() => JSON.stringify([props.conversationId, props.subjectRevisionId, props.attemptId, props.exerciseId, props.photoIds]));
 const key = () => `luma_draft:answer-transcript:${props.attemptId}:${props.exerciseId}`;
 const running = computed(() => job.value?.status === 'queued' || job.value?.status === 'running');
@@ -81,7 +83,7 @@ function apply(): void {
 }
 </script>
 <template>
-  <view v-if="open" class="layer"><view class="scrim" @tap="close" /><view class="sheet" :style="{ bottom: keyboard + 'px' }">
+  <view v-if="open" class="layer luma-overlay"><view class="scrim" @tap="close" /><view class="sheet" :style="{ bottom: keyboardInset + 'px' }">
     <view class="heading"><view><text class="title">核对你的作答</text><text class="note">只转写原稿，不替你订正解法</text></view><button class="quiet" :disabled="applying" aria-label="关闭作答转写" @tap="close"><LumaIcon name="close" :size="18" /></button></view>
     <scroll-view class="body" scroll-y>
       <button class="quiet link" @tap="previewRemoteAttachments(photoIds)"><LumaIcon name="photo" :size="15" />对照原图 · {{ photoIds.length }} 张</button>
@@ -126,4 +128,11 @@ function apply(): void {
 .footer { margin-top:24rpx; border-top:1rpx solid #e3e8da; padding-top:18rpx; }
 .footer .quiet { flex-shrink:0; color:#4f6c42; }
 
+</style>
+
+<style scoped>
+/* #ifdef H5 */
+.sheet { box-sizing:border-box; max-height:calc(100% - 12px); }
+.body { flex:1; min-height:0; max-height:calc(var(--luma-viewport-height, 100dvh) * .52); }
+/* #endif */
 </style>

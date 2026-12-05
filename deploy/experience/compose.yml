@@ -1,0 +1,73 @@
+name: luma-experience
+
+x-runtime: &runtime
+  image: luma-experience:${LUMA_IMAGE_TAG:-local}
+  env_file:
+    - .env
+  environment:
+    NODE_ENV: production
+    DATABASE_URL: postgresql://luma:${POSTGRES_PASSWORD:?请配置数据库密码}@postgres:5432/luma?schema=public
+    WECHAT_APPID: ${WECHAT_APPID:-}
+    WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:?请配置当前教学模型密钥}
+    LUMA_DEV_FAKE_LOGIN: "false"
+    LUMA_MOCK_AGENT: "false"
+    LUMA_LOCAL_STORAGE_ENABLED: "true"
+    LUMA_STORAGE_DIR: /app/apps/server/.luma
+  volumes:
+    - pictures:/app/apps/server/.luma
+  depends_on:
+    postgres:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: luma
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请配置数据库密码}
+      POSTGRES_DB: luma
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U luma -d luma"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    <<: *runtime
+    build:
+      context: ../..
+      dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${LUMA_BIND_ADDRESS:-0.0.0.0}:${LUMA_API_PORT:-4000}:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  worker:
+    <<: *runtime
+    restart: unless-stopped
+    init: true
+    command: ["pnpm", "--filter", "@luma/server", "worker"]
+
+  migrate:
+    <<: *runtime
+    profiles: ["tools"]
+    command: ["pnpm", "--filter", "@luma/server", "exec", "prisma", "migrate", "deploy"]
+
+volumes:
+  database:
+  pictures:

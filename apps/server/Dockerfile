@@ -1,5 +1,5 @@
 # Luma 服务端镜像：Next.js 服务与任务执行进程共用，命令不同。
-# 首期脚手架保持单阶段构建；第三周部署时再按需拆分多阶段与体积优化。
+# 单机体验版使用同一个镜像和共享图片卷。
 FROM node:20-alpine
 
 # Prisma 的查询引擎在 musl 上动态链接 OpenSSL，alpine 基础镜像不保证带齐库和 openssl 命令；缺了要到运行期才暴露
@@ -19,7 +19,9 @@ ENV PNPM_HOME=/home/node/.local/share/pnpm
 # 安装和构建都以 node 身份进行
 USER node
 
-RUN pnpm install --frozen-lockfile \
+RUN corepack prepare pnpm@10.19.0 --activate \
+  && mkdir -p /app/apps/server/.luma \
+  && pnpm install --frozen-lockfile \
   && pnpm --filter @luma/server prisma:generate \
   && pnpm build:server
 

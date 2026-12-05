@@ -2,16 +2,16 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { MAX_UPLOAD_BYTES } from '@luma/shared';
-import { env } from '../lib/env';
-import { invalidFormat, notImplemented, revisionConflict } from '../lib/errors';
+import { invalidFormat, revisionConflict } from '../lib/errors';
+import { privateStorageDirectory } from './private-directory';
 
-const directory = () => path.join(process.cwd(), '.luma', 'uploads');
+const directory = () => privateStorageDirectory('uploads');
 function filename(key: string): string {
   if (!/^[a-f0-9-]{36}\.(original|vision\.png)$/.test(key)) throw invalidFormat('无效的文件引用');
   return path.join(directory(), key);
 }
 export function requireLocalUploads(): void {
-  if (env().NODE_ENV !== 'development') throw notImplemented('部署环境的私有上传存储（待配置 COS）');
+  directory();
 }
 export async function validateUploadImage(bytes: Uint8Array, declared: string) {
   if (!bytes.byteLength || bytes.byteLength > MAX_UPLOAD_BYTES) throw invalidFormat('单张图片必须在 8 MB 以内');

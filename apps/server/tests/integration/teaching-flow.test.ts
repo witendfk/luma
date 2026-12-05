@@ -670,6 +670,53 @@ test('对话教学需求流程（真实服务与隔离数据库，仅替换外�
       assert.equal((await runService.startRun(user.id, conversation.id, { ...base, attemptId: partial.id, requestId: randomUUID() })).run.id, retry.run.id, '重进定位最新恢复运行');
     });
 
+    await t.test('普通学生文字请求手记直接排队，无路线/待练习不阻塞，也不伪造掌握', async () => {
+      conversation = await conversationService.create(user.id, { initialText: '等比数列的项数差不会数', subjectType: 'question' });
+      const detail = await conversationService.get(user.id, conversation.id);
+      const taught = await turn('等比数列的项数差不会数', { plan: plan('none'), learning: null }, '两项的比等于公比的下标差次方。');
+      const { queueRequestedKnowledgeNote } = await import('../../src/services/requested-knowledge-note');
+      const candidate = { studentQuote: '帮我生成一下本题考点的手记', objective: '等比数列项数差与公比', sourceMessageIds: [taught.message.id] };
+      const result = await turn('帮我生成一下本题考点的手记', { plan: plan('none'), learning: null, knowledgeNoteRequest: candidate,
+        disposition: 'finish' }, '正在整理这个考点的知识卡片。', { jobs: 1 });
+      const job = await db.generationJob.findFirstOrThrow({ where: { conversationId: conversation.id, type: 'summary_card' } });
+      assert.equal(job.runId, result.run.id, '任务卡归属本次请求，不挂回旧完成反馈');
+      assert.equal((job.payload as any).trigger, 'student_request');
+      assert.equal((job.payload as any).delivery, 'background');
+      assert.equal((job.payload as any).evidence.mastery, 'not_asserted');
+      assert.equal((result.message.content as any).learningCompletion, undefined, '生成知识手记不冒充通过');
+      assert.ok(result.events.some(event => event.type === 'job.created' && event.jobId === job.id));
+      assert.equal(await db.learningRoute.count({ where: { subjectRevisionId: detail.subject!.id } }), 0, '不强制创建验证路线');
+      const input = { userId: user.id, conversationId: conversation.id, revisionId: detail.subject!.id,
+        runId: result.run.id, userMessageId: result.started.run.userMessageId, request: candidate };
+      assert.equal((await db.$transaction(tx => queueRequestedKnowledgeNote(tx, input)))?.jobId, job.id, '同来源重复请求幂等');
+      for (const request of [ { ...candidate, studentQuote: '学生未说过的话' }, { ...candidate, sourceMessageIds: ['foreign-message'] },
+        { ...candidate, sourceMessageIds: [result.started.run.userMessageId!] } ]) {
+        assert.equal(await db.$transaction(tx => queueRequestedKnowledgeNote(tx, { ...input, request })), null);
+      }
+      assert.equal(await db.$transaction(tx => queueRequestedKnowledgeNote(tx, { ...input, userId: 'another-user' })), null);
+      await turn('手记是知识卡片吗？', { plan: plan('none'), learning: null }, '是的，可以回看知识之间的关系。', { jobs: 1 });
+      assert.equal((await db.generationJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'queued', '新对话不停止已授权手记');
+      const { learningData } = await import('../../src/agent/context');
+      const { buildPolicy } = await import('../../src/agent/policy');
+      const artifact = await db.artifact.create({ data: { conversationId: conversation.id, subjectRevisionId: detail.subject!.id,
+        type: 'exercise_set', version: 1, publishStatus: 'published', content: {}, exercises: { create: {
+          order: 1, stem: 'a2=6，a5=48求公比', topic: '等比数列', difficulty: 'basic', purpose: '项数差', answer: '隐藏参考答案', analysis: '隐藏解析',
+        } } }, include: { exercises: true } });
+      const { practiceService } = await import('../../src/services/practice.service');
+      const attempt = await practiceService.start(user.id, { artifactId: artifact.id });
+      await practiceService.saveAnswer(user.id, attempt.id, artifact.exercises[0]!.id, { textDraft: 'q=2', draftVersion: 1 });
+      const { savePracticeFeedback } = await import('../../src/services/practice-feedback');
+      await db.$transaction(tx => savePracticeFeedback(tx, { userId: user.id, runId: result.run.id, userMessageId: null,
+        policy: { focus: { attemptId: attempt.id, exerciseId: artifact.exercises[0]!.id } } as any,
+        draftVersion: 1, feedback: { verdict: 'correct', feedback: '公比与项数差正确', evidence: 'q=2' } }));
+      const policy = await buildPolicy({ conversationId: conversation.id, subjectId: detail.conversation.activeSubjectId! });
+      const facts = await learningData(policy, user.id, conversation.id);
+      assert.match(JSON.stringify(facts), /recentPracticeResults/);
+      assert.match(JSON.stringify(facts), /correct/);
+      assert.doesNotMatch(JSON.stringify(facts), /隐藏参考答案|隐藏解析/);
+      assert.equal(await db.$transaction(tx => queueRequestedKnowledgeNote(tx, { ...input, request: undefined })), null, '仅建议/致谢无授权不建任务');
+    });
+
     await t.test('最后答对只邀请结束，继续不收尾，自然确认同次总结且重进不重复', async () => {
       conversation = await conversationService.create(user.id, { initialText: '等比数列练习', subjectType: 'question' });
       const detail = await conversationService.get(user.id, conversation.id);

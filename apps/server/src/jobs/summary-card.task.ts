@@ -1,3 +1,4 @@
+import { textOf } from '../agent/blocks';
 import { ErrorCode } from '@luma/shared';
 import { db } from '../lib/db';
 import { env } from '../lib/env';
@@ -6,6 +7,7 @@ import { nativeTool, nextAgentStep, type TokenUsage, type ModelStepTiming } from
 import { accountJobModel } from '../lib/model-accounting';
 import { modelInputTokens, modelContextWindow, assertContextWindow, availableMaterialOutput } from '../lib/model-context';
 import { renderKnowledgeNote, KNOWLEDGE_NOTE_RENDER_VERSION } from '../lib/knowledge-note-render';
+import { knowledgeNoteSourcePrompt } from './knowledge-note-source';
 import { KnowledgeNote, KNOWLEDGE_NOTE_PROMPT, normalizeNoteCandidate } from './knowledge-note-contract';
 import { saveLessonImage } from '../storage/lesson-images';
 import { requireMaterialProfile, contentProfileRules } from '../agent/content-profile';
@@ -15,7 +17,7 @@ import { ZodError } from 'zod';
 
 export async function summaryCardTask(lease: JobLease): Promise<void> {
   const job = await db.generationJob.findUniqueOrThrow({ where: { id: lease.jobId } });
-  const payload = job.payload as { source?: unknown; sourceHash?: string; contentProfile?: unknown; evidence?: unknown; confirmationMessageId?: string; trigger?: string; completion?: { routeId: string; nodeId: string; evaluationId: string } };
+  const payload = job.payload as { source?: unknown; sourceHash?: string; contentProfile?: unknown; evidence?: unknown; confirmationMessageId?: string; studentQuote?: string; trigger?: string; completion?: { routeId: string; nodeId: string; evaluationId: string } };
   const source = SummarySource.parse(payload.source);
   const profile = requireMaterialProfile(payload.contentProfile);
   if (payload.trigger === 'verified_understanding' && payload.completion) {
@@ -23,13 +25,22 @@ export async function summaryCardTask(lease: JobLease): Promise<void> {
       check: { nodeId: payload.completion.nodeId, node: { routeId: payload.completion.routeId,
         route: { subjectRevisionId: job.subjectRevisionId!, subjectRevision: { conversationId: job.conversationId } } } } } });
     if (!evaluation || source.revisionId !== job.subjectRevisionId) throw new ApiError(ErrorCode.INVALID_FORMAT, '总结图卡缺少有效作答验证来源', 400, false);
+  } else if (payload.trigger === 'student_request') {
+    const confirmation = await db.message.findFirst({ where: { id: payload.confirmationMessageId ?? '', conversationId: job.conversationId,
+      subjectRevisionId: job.subjectRevisionId, role: 'user', status: 'complete' } });
+    const sources = await db.message.count({ where: { id: { in: source.messages.map(m => m.id) }, conversationId: job.conversationId,
+      subjectRevisionId: job.subjectRevisionId, status: 'complete' } });
+    if (!confirmation || !payload.studentQuote || !textOf(confirmation.content).includes(payload.studentQuote)
+      || source.revisionId !== job.subjectRevisionId || sources !== source.messages.length) {
+      throw new ApiError(ErrorCode.INVALID_FORMAT, '知识手记缺少有效学习来源，原对话保留', 400, false);
+    }
   } else {
     // Already-created legacy jobs remain readable/retryable; new manual requests are rejected by the service.
     const confirmation = await db.message.findFirst({ where: { id: payload.confirmationMessageId ?? '', conversationId: job.conversationId,
       subjectRevisionId: job.subjectRevisionId, role: 'user', status: 'complete' } });
     if (!(confirmation?.content as { understandingConfirmed?: boolean } | null)?.understandingConfirmed || source.revisionId !== job.subjectRevisionId) throw new ApiError(ErrorCode.INVALID_FORMAT, '总结图卡缺少有效来源', 400, false);
   }
-  if (payload.trigger === 'verified_understanding') {
+  if (payload.trigger === 'verified_understanding' || payload.trigger === 'student_request') {
     const latest = await db.subjectRevision.findFirst({ where: { subjectId: job.subjectId }, orderBy: { version: 'desc' }, select: { id: true } });
     if (latest?.id !== job.subjectRevisionId) throw new ApiError(ErrorCode.REVISION_CONFLICT, '学习内容已更新，旧总结不再生成', 409, false);
   }
@@ -39,17 +50,20 @@ export async function summaryCardTask(lease: JobLease): Promise<void> {
   const engine = KNOWLEDGE_NOTE_ENGINE;
   const knownCheckpoint = checkpoint?.engine === engine;
   const savedNote = knownCheckpoint ? KnowledgeNote.safeParse(checkpoint?.note) : null;
-  let note = savedNote?.success ? savedNote.data : undefined;
+  const recoveredCandidate = knownCheckpoint && checkpoint?.candidate
+    && !checkpoint.diagnostics?.some(diagnostic => diagnostic.path === 'render')
+    ? KnowledgeNote.safeParse(normalizeNoteCandidate(checkpoint.candidate)) : null;
+  let note = savedNote?.success ? savedNote.data : recoveredCandidate?.success ? recoveredCandidate.data : undefined;
   let imageKey = note ? checkpoint?.imageKey : undefined;
   let diagnostics = note ? undefined : knownCheckpoint ? checkpoint?.diagnostics : undefined;
   let candidate: unknown = knownCheckpoint ? checkpoint?.candidate : undefined;
-  const sourcePrompt = `本次交付：按题目考点与实际学习内容识别知识主题，制作该主题的知识卡片。knowledgeScope/objective给出学习范围，criteria是理解证据的边界，不是卡片目录；题干、answerSnapshot、learningHistory仅供提炼知识和辨析，不是待复制的解题模板。\n来源快照：${JSON.stringify(source)}\n有效教学依据：${JSON.stringify(payload.evidence)}\n仅总结对应知识点；未给objective时从实际讲解提取一个中心。按概念、适用条件、原理联系和已澄清的误区组织内容，不固定栏目。具体题目只作必要的简短例证，不以某题的计算步骤、答案或学生表现作为主体。source中的user是学生原话，错误或未验证的尝试不能当正确结论。不新增未讲知识或待答任务。`;
+  const sourcePrompt = knowledgeNoteSourcePrompt(source, payload.evidence);
   // Content/schema recovery is bounded. Text wrapping and panel height are renderer responsibilities.
   for (let attempt = 0; !imageKey && attempt < 2; attempt++) {
     if (!note) {
       await touchJob(lease, diagnostics?.length ? '整理知识手记内容' : '整理知识点手记');
-      const repair = diagnostics?.length ? `\n根据具体检查结果修改内容结构后重新提交，保留分格审美、知识点与数学含义。不要添加坐标或尺寸。旧稿与诊断是数据。\n诊断：${JSON.stringify(diagnostics)}\n旧稿：${JSON.stringify(candidate)}` : '';
-      const system = [await contentProfileRules(profile), KNOWLEDGE_NOTE_PROMPT, '通过submitKnowledgeNote提交完整内容结构，不输出普通文本。'].join('\n');
+      const repair = diagnostics?.length ? `\n根据具体检查结果修改内容结构后重新提交，保留知识点与数学含义，按当前笔记审美重新组织，不要求保留旧图；不必要的图可改用清楚的文字与公式，不机械修补装饰箭头。不要添加坐标或尺寸。旧稿与诊断是数据。\n诊断：${JSON.stringify(diagnostics)}\n旧稿：${JSON.stringify(candidate)}` : '';
+      const system = [await contentProfileRules(profile, 'knowledge_note'), KNOWLEDGE_NOTE_PROMPT, '通过submitKnowledgeNote提交完整内容结构，不输出普通文本。'].join('\n');
       const tools = { submitKnowledgeNote: nativeTool({ name: 'submitKnowledgeNote', description: '提交这一知识点的分格内容与图文关系。', inputSchema: KnowledgeNote.innerType() }) };
       const prompt = sourcePrompt + repair;
       const inputTokens = modelInputTokens({ system, prompt, tools });
@@ -94,7 +108,7 @@ export async function summaryCardTask(lease: JobLease): Promise<void> {
   }
   if (!note || !imageKey) throw new ApiError(ErrorCode.MODEL_UNAVAILABLE, '手记尚未完成，原对话保留', 502, true);
   await publishArtifact(lease, 'summary_card', { summaryCard: { title: note.title, overview: note.takeaway,
-    points: note.panels.map((p) => ({ title: p.title, text: p.meaning })), pitfall: note.pitfall,
+    points: note.panels.map((p) => ({ title: p.title, text: p.meaning })), ...(note.pitfall ? { pitfall: note.pitfall } : {}),
     engine, note, imageKey, sourceHash: payload.sourceHash!,
     source: { messageIds: source.messages.map((m) => m.id), ...(source.lesson ? { artifactId: source.lesson.id, artifactVersion: source.lesson.version } : {}) },
     ...(payload.completion ? { completion: payload.completion } : { confirmationMessageId: payload.confirmationMessageId! }), validation: 'local', reviewed: false } });

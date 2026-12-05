@@ -4,6 +4,11 @@ import type { TurnPolicy } from './policy';
 import type { TaskFrame } from './types';
 
 const Key = z.string().trim().min(1).max(40);
+export const KnowledgeNoteRequest = z.object({
+  studentQuote: z.string().trim().min(1).max(1200),
+  objective: z.string().trim().min(2).max(240).describe('从本题考点抽象出的知识主题与范围，去掉原题数字仍可理解；不是求解任务、个人纠错过程或整章目录'),
+  sourceMessageIds: z.array(z.string().min(1)).min(1).max(12).describe('knowledgeNoteSources中与该知识点相关的真实消息ID，至少一条已讲解的assistant消息；不选其他知识点、生成确认或未纠正的错稿'),
+}).strict();
 export const KnowledgeRecap = z.object({
   nodeId: z.string().min(1).optional().describe('多知识点时指定本次总结对应的真实节点；只有一个知识点时由服务端定位'),
   studentQuote: z.string().trim().min(1).max(1200),

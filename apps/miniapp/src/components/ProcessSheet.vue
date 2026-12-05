@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { ref, watch, onScopeDispose } from 'vue';
 import AttachmentStrip from './AttachmentStrip.vue';
 import LumaIcon from './LumaIcon.vue';
@@ -12,6 +13,7 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'confirm', text: string, subj
 const images = ref<LocalAttachment[]>([]), text = ref(''), error = ref(''), status = ref('');
 const job = ref<RecognitionView | null>(null), loadedJob = ref('');
 const choosing = ref(false), invalid = ref(false), saving = ref(false), reading = ref(false), keyboard = ref(0);
+const { keyboardInset } = usePageViewport(keyboard);
 const editing = ref(false), confirmed = ref(false), checking = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 const key = () => `luma_draft:process:${props.scope}:${props.revision}`;
@@ -124,7 +126,7 @@ async function confirm(): Promise<void> {
 }
 </script>
 <template>
-  <view v-if="open" class="process-layer"><view class="scrim" @tap="close" /><view class="process-sheet" :style="{ bottom: keyboard + 'px' }">
+  <view v-if="open" class="process-layer luma-overlay"><view class="scrim" @tap="close" /><view class="process-sheet" :style="{ bottom: keyboardInset + 'px' }">
     <view class="heading"><view><text class="title">带上你的解题过程</text><text class="caption">先核对步骤，再一起找到卡住的地方</text></view><button class="quiet close" :disabled="reading || saving" aria-label="关闭过程核对" @tap="close"><LumaIcon name="close" :size="18" /></button></view>
     <scroll-view class="body" scroll-y>
       <AttachmentStrip :images="images" :readonly="confirmed || reading || saving || checking || ['queued', 'running'].includes(job?.status ?? '')" @replace="choose($event)" @remove="remove" @invalid="invalid = $event" />
@@ -168,4 +170,11 @@ async function confirm(): Promise<void> {
 .footer { border-top:1rpx solid #e3e8da; margin-top:24rpx; padding-top:18rpx; }
 .confirm { min-height:88rpx; color:#4f6c42; flex-shrink:0; }
 .confirm.disabled { opacity:.4; }
+</style>
+
+<style scoped>
+/* #ifdef H5 */
+.process-sheet { box-sizing:border-box; max-height:calc(100% - 12px); }
+.body { flex:1; min-height:0; max-height:calc(var(--luma-viewport-height, 100dvh) * .52); }
+/* #endif */
 </style>

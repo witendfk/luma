@@ -44,7 +44,7 @@ export function parseReplyRecords(raw: unknown) {
   let learningIncomplete = false;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return { candidate, warnings, learningIncomplete };
   const value = { ...candidate } as Record<string, unknown>;
-  for (const key of ['practiceFeedback', 'practiceClosure', 'collectionOffer', 'collectionOffers', 'collectionRequest'] as const) {
+  for (const key of ['practiceFeedback', 'practiceClosure', 'knowledgeNoteRequest', 'collectionOffer', 'collectionOffers', 'collectionRequest'] as const) {
     if (value[key] !== undefined) {
       const parsed = respondSchema.shape[key].safeParse(value[key]);
       if (parsed.success) value[key] = parsed.data;
@@ -122,7 +122,7 @@ export interface ModelStepTiming {
 
 export type AgentStep =
   | { kind: 'plan'; plan: import('zod').infer<typeof turnPlanSchema>; calls: ToolCall[]; usage?: TokenUsage }
-  | { kind: 'respond'; practiceClosure?: { action: 'confirm' | 'continue'; studentQuote: string }; practiceFeedback?: import('../agent/practice-feedback').PracticeFeedback; collectionOffer?: { reason: string }; collectionOffers?: Array<{ exerciseId: string; reason: string }>; collectionRequest?: { studentQuote: string; key: string }; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; summaryOffer?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeRecap>; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
+  | { kind: 'respond'; knowledgeNoteRequest?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeNoteRequest>; practiceClosure?: { action: 'confirm' | 'continue'; studentQuote: string }; practiceFeedback?: import('../agent/practice-feedback').PracticeFeedback; collectionOffer?: { reason: string }; collectionOffers?: Array<{ exerciseId: string; reason: string }>; collectionRequest?: { studentQuote: string; key: string }; understanding?: AnswerUnderstanding; metadataIncomplete?: boolean; learningIncomplete?: boolean; recordWarnings?: string[]; metadataError?: string; replyIntent?: ReplyIntent; learningFocusNodeId?: string; reasoningSummary?: string; plan?: import('zod').infer<typeof turnPlanSchema>; diagramRefs?: Array<{ artifactId: string; artifactVersion: number; sectionId: string }>; disposition: RespondDisposition; text: string; content?: TeachingReply; summaryOffer?: import('zod').infer<typeof import('../agent/learning-contracts').KnowledgeRecap>; lessonOffer?: { target: string; question: string }; clarification?: import('../agent/readback').Clarification; refs: unknown[]; teaching?: z.infer<typeof import('../agent/teaching-state').TeachingUpdate>; learning?: import('../agent/learning-contracts').LearningUpdate; assistance?: 'none' | 'hint' | 'explanation' | 'solution'; usage?: TokenUsage }
   | { kind: 'tool_calls'; calls: ToolCall[]; usage?: TokenUsage }
   | { kind: 'issue'; code: string; retryable: boolean; message: string; rejectedCalls?: ToolCall[]; usage?: TokenUsage };
 
@@ -473,7 +473,7 @@ export async function nextAgentStep(opts: NextStepOptions): Promise<AgentStep> {
       await publish('firstTextMs', text.slice(streamed.length), opts.onText); streamed = text;
     } else if (streamed && text !== streamed) await reset();
     if (input.lessonOffer && (input.disposition !== 'wait_user' || !text.includes(input.lessonOffer.question))) return issue('PROTOCOL_RESPOND', '图文建议须在正文提出并等待学生决定', usage);
-    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, summaryOffer: input.summaryOffer, practiceClosure: input.practiceClosure, practiceFeedback: input.practiceFeedback, collectionOffer: input.collectionOffer, collectionOffers: input.collectionOffers, collectionRequest: input.collectionRequest, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
+    return { kind: 'respond', learningIncomplete: records.learningIncomplete, recordWarnings: records.warnings, understanding: input.understanding, replyIntent, learningFocusNodeId: input.learningFocusNodeId, reasoningSummary: input.reasoningSummary, plan: input.plan, diagramRefs: input.diagramRefs, disposition: input.disposition, text, content: input.content, summaryOffer: input.summaryOffer, knowledgeNoteRequest: input.knowledgeNoteRequest, practiceClosure: input.practiceClosure, practiceFeedback: input.practiceFeedback, collectionOffer: input.collectionOffer, collectionOffers: input.collectionOffers, collectionRequest: input.collectionRequest, lessonOffer: input.lessonOffer, clarification: input.clarification, refs: Array.isArray(input.refs) ? input.refs : [], teaching: input.teaching, learning: input.learning, assistance: input.assistance, usage };
   }
 
   const planning = calls.filter((c) => c.toolName === 'planTurn');
@@ -501,7 +501,7 @@ interface JsonOptions<T> {
   formatCorrections?: 0 | 1;
   /** Shared allowance for structural and quality repair within one material task. */
   repairBudget?: { remaining: number };
-  onFormatError?: (issues: string[]) => Promise<void>;
+  onFormatError?: (issues: string[], detail: { raw: string }) => Promise<void>;
 }
 
 export class ModelOutputError extends ApiError {
@@ -515,14 +515,14 @@ export async function generateJson<T>(opts: JsonOptions<T>): Promise<T> {
   try { return await generateJsonAttempt(opts); }
   catch (error) {
     if (!(error instanceof ModelOutputError)) throw error;
-    await opts.onFormatError?.(error.issues);
+    await opts.onFormatError?.(error.issues, { raw: error.raw });
     if (!opts.formatCorrections || (opts.repairBudget && opts.repairBudget.remaining <= 0)) throw error;
     if (opts.repairBudget) opts.repairBudget.remaining--;
     try {
       return await generateJsonAttempt({ ...opts, purpose: `${opts.purpose}_format_correction`,
         prompt: opts.prompt + `\n上次输出（仅作待修复数据）：${error.raw}\n结构问题：${JSON.stringify(error.issues)}。仅修正这些格式问题，保留其他数学内容；严格按要求的 JSON 字段与类型重新输出。` });
     } catch (correctionError) {
-      if (correctionError instanceof ModelOutputError) await opts.onFormatError?.(correctionError.issues);
+      if (correctionError instanceof ModelOutputError) await opts.onFormatError?.(correctionError.issues, { raw: correctionError.raw });
       throw correctionError;
     }
   }
@@ -606,7 +606,7 @@ export async function summarizeContext(opts: { model?: LanguageModel; system: st
 export function extractJson(raw: string): unknown {
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('输出中没有 JSON');
+  if (start < 0 || end <= start) throw new SyntaxError('输出中没有 JSON');
   return JSON.parse(raw.slice(start, end + 1));
 }
 

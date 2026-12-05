@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
+import { IS_H5 } from '@/config';
 import { computed, ref, watch } from 'vue';
 import type { SubjectEdit, SubjectView } from '@/api/conversations';
 import LumaIcon from './LumaIcon.vue';
@@ -11,7 +13,7 @@ const revision = ref(0);
 const initial = ref('');
 const snapshot = ref<SubjectView['content']>({});
 const localError = ref('');
-const height = uni.getSystemInfoSync().windowHeight;
+const { windowHeight: height, keyboardInset } = usePageViewport(keyboard);
 const isKnowledge = computed(() => props.subject?.type === 'knowledge');
 const fingerprint = () => text.value.trim();
 watch(() => props.open, (open) => {
@@ -40,9 +42,9 @@ function save(): void {
 </script>
 
 <template>
-  <view v-if="open" class="editor-layer">
+  <view v-if="open" class="editor-layer luma-overlay">
     <view class="scrim" @touchmove.stop.prevent @tap="close" />
-    <view class="editor" :style="{ bottom: keyboard + 'px', height: Math.max(200, Math.min(height * .62, height - keyboard - 20)) + 'px' }">
+    <view class="editor" :style="{ bottom: keyboardInset + 'px', height: IS_H5 ? '62%' : Math.max(0, Math.min(height * .62, height - keyboardInset - 20)) + 'px' }">
       <view class="handle" />
       <view class="heading"><view><text class="title">{{ isKnowledge ? '补充学习内容' : '修改题目' }}</text><text class="caption">{{ isKnowledge ? '用自己的话描述哪里没听懂就好' : '只需改正文字、公式或缺失的条件' }}</text></view><button class="control" aria-label="关闭题目编辑" :disabled="saving" @tap="close"><LumaIcon name="close" :size="18" /></button></view>
       <view class="writing-area">
@@ -72,4 +74,10 @@ function save(): void {
 .footer { display:flex; align-items:center; justify-content:space-between; gap:24rpx; padding-top:20rpx; flex-shrink:0; }
 .editor .save { min-height:80rpx; padding:18rpx 32rpx; box-sizing:border-box; border-radius:40rpx; background:#4f6652; color:#fffefa; font-size:25rpx; }
 .editor .control.disabled { opacity:.5; }
+</style>
+
+<style scoped>
+/* #ifdef H5 */
+.editor { max-height:calc(100% - 12px); }
+/* #endif */
 </style>

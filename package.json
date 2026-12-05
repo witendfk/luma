@@ -24,7 +24,9 @@
     "test:subjects": "pnpm --filter @luma/server test:subjects",
     "test:reading": "pnpm --filter @luma/server test:reading",
     "test:context": "pnpm --filter @luma/server test:context",
-    "test:memory": "pnpm --filter @luma/server test:memory"
+    "test:memory": "pnpm --filter @luma/server test:memory",
+    "dev:h5": "pnpm --filter @luma/miniapp dev:h5",
+    "build:h5": "pnpm --filter @luma/miniapp build:h5"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

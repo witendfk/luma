@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { computed, nextTick, ref, watch } from 'vue';
 import LumaIcon from './LumaIcon.vue';
 import { studyPreview } from '@/utils/study-content';
@@ -9,7 +10,7 @@ const study = useStudyPreviewStore();
 const draft = ref(study.pendingQuestion);
 const keyboard = ref(0), expanded = ref(false), scrollTarget = ref('');
 watch(draft, (value) => study.discussionDraft(value));
-const pageHeight = uni.getSystemInfoSync().windowHeight;
+const { pageStyle } = usePageViewport(keyboard);
 const exercise = computed(() => study.example.exercises.find((item) => item.id === study.focus?.id));
 const focusAnswer = computed(() => study.focus?.kind === 'exercise' && study.focus.roundId === study.round.id ? study.round.answers[study.focus.id] : undefined);
 const source = computed(() => study.focus?.kind === 'exercise' ? exercise.value?.stem : study.example.sections.find((item) => item.id === study.focus?.id)?.body);
@@ -28,7 +29,7 @@ function send(): void {
 </script>
 
 <template>
-  <view class="discussion" :style="{ height: Math.max(260, pageHeight - keyboard) + 'px' }">
+  <view class="discussion" :style="pageStyle">
     <view class="header"><button class="control" @tap="back()"><LumaIcon name="chevron-left" :size="17" />{{ backLabel }}</button><text>继续想一想</text><button class="control end" @tap="back(true)">结束追问</button></view>
     <view class="preview-label">交互预览 · 示例回复 · 不请求模型或写入正式对话</view>
     <view v-if="study.focus" class="focus-card"><button class="control focus-toggle" @tap="expanded = !expanded"><view class="focus-copy"><text class="focus-label">{{ study.focus.kind === 'exercise' ? '正在问这道题' : '正在问这一段' }}</text><text class="focus-heading">{{ studyPreview(study.focus.heading) }}</text></view><LumaIcon :name="expanded ? 'chevron-up' : 'chevron-down'" :size="14" /></button><text v-if="expanded" class="focus-source">{{ source }}</text></view>

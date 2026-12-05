@@ -198,6 +198,44 @@ export function openTurnStream(opts: TurnStreamOptions): TurnStreamHandle {
     },
   };
 
+  // #ifdef H5
+  // POST streaming supports Bearer authentication and cancellation. The same
+  // decoder/parser handles split UTF-8 bytes and partial SSE frames on both platforms.
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    const controller = new AbortController();
+    task = { abort: () => controller.abort() };
+    watchConnection();
+    void (async () => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        const response = await fetch(`${API_BASE}/api/conversations/${opts.conversationId}/turns`, {
+          method: 'POST', headers: header, body: JSON.stringify(opts.body), signal: controller.signal,
+        });
+        if (!active()) return;
+        status = response.status;
+        watchConnection();
+        if (!response.ok) { finish({ statusCode: response.status, data: await response.text() }); return; }
+        if (!response.body) { fail('浏览器无法读取流式回复，请更新浏览器后重试'); return; }
+        reader = response.body.getReader();
+        while (active()) {
+          const { done, value } = await reader.read();
+          if (!active()) return;
+          if (done) { finish({ statusCode: response.status }); return; }
+          watchConnection(); receivedChunk = true;
+          try { feed(decoder.decode(value)); }
+          catch { fail('服务响应格式异常，请重试'); return; }
+        }
+      } catch {
+        if (active()) fail('连接中断，正在核对已保存结果');
+      } finally {
+        await reader?.cancel().catch(() => {});
+        reader?.releaseLock();
+      }
+    })();
+    return handle;
+  }
+  // #endif
+
   // #ifdef MP-WEIXIN
   const chunkedTask = wx.request({
     url: `${API_BASE}/api/conversations/${opts.conversationId}/turns`,

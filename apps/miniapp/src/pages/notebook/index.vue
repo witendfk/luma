@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { watch, onScopeDispose } from 'vue';
 import { onShow, onHide } from '@dcloudio/uni-app';
 import LumaIcon from '@/components/LumaIcon.vue';
@@ -16,9 +17,10 @@ watch(() => [notebook.keyword, notebook.view, notebook.status], () => { clearTim
 function open(id: string): void { uni.navigateTo({ url: `/pages/notebook/detail?id=${encodeURIComponent(id)}` }); }
 function goHome(): void { uni.switchTab({ url: '/pages/home/index' }); }
 function clear(): void { notebook.keyword = ''; notebook.status = 'all'; }
+const { pageStyle } = usePageViewport();
 </script>
 <template>
-  <view class="notebook-page">
+  <view class="notebook-page" :style="pageStyle">
     <view class="heading"><text class="eyebrow">MY COLLECTION</text><view class="title-row"><text class="title">把想明白的，留下来。</text><text class="count">{{ notebook.total }} 条</text></view><text class="caption">留住卡住的地方，也留住自己的理解。</text></view>
     <view class="tools">
       <view class="search"><LumaIcon name="search" :size="18" /><input v-model="notebook.keyword" class="search-input" :maxlength="60" placeholder="搜索题目或知识点" confirm-type="search" @confirm="notebook.load()" /><button v-if="notebook.keyword" class="quiet clear" aria-label="清空搜索" @tap="notebook.keyword = ''"><LumaIcon name="close" :size="14" /></button></view>
@@ -38,7 +40,7 @@ function clear(): void { notebook.keyword = ''; notebook.status = 'all'; }
   </view>
 </template>
 <style scoped>
-.notebook-page { display:flex; flex-direction:column; height:100vh; overflow:hidden; color:#40553d; background:#f8f7f2; }
+.notebook-page { display:flex; flex-direction:column; overflow:hidden; color:#40553d; background:#f8f7f2; }
 .quiet { margin:0; padding:0; border:0; background:transparent; border-radius:0; line-height:1.7; font-weight:400; }
 .quiet::after { border:0; }
 .heading { padding:40rpx 38rpx 28rpx; flex-shrink:0; }

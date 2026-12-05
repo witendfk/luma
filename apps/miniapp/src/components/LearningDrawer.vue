@@ -78,7 +78,7 @@ async function update(id: string, patch: { title?: string; archived?: boolean })
 }
 </script>
 <template>
-  <view v-if="open" class="drawer-layer">
+  <view v-if="open" class="drawer-layer luma-overlay">
     <view class="scrim" aria-label="关闭学习菜单" @touchmove.stop.prevent @tap="emit('close')" />
     <view class="drawer">
       <view class="brand-row">

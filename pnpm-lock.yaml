@@ -16,6 +16,9 @@ importers:
       '@dcloudio/uni-components':
         specifier: 3.0.0-5030420261029002
         version: 3.0.0-5030420261029002(postcss@8.5.32)(rollup@4.67.2)(vite@5.2.8(@types/node@22.20.5)(sass@1.107.1)(terser@5.51.2))(vue@3.5.44(typescript@4.9.5))
+      '@dcloudio/uni-h5':
+        specifier: 3.0.0-5030420261029002
+        version: 3.0.0-5030420261029002(postcss@8.5.32)(rollup@4.67.2)(vite@5.2.8(@types/node@22.20.5)(sass@1.107.1)(terser@5.51.2))(vue@3.5.44(typescript@4.9.5))
       '@dcloudio/uni-mp-weixin':
         specifier: 3.0.0-5030420261029002
         version: 3.0.0-5030420261029002(postcss@8.5.32)(rollup@4.67.2)(vue@3.5.44(typescript@4.9.5))

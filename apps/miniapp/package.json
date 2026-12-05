@@ -6,11 +6,14 @@
   "scripts": {
     "dev:mp-weixin": "uni -p mp-weixin",
     "build:mp-weixin": "uni build -p mp-weixin",
-    "type-check": "vue-tsc --noEmit"
+    "type-check": "vue-tsc --noEmit",
+    "dev:h5": "uni -p h5 --mode h5 --host 0.0.0.0 --port 5173",
+    "build:h5": "uni build -p h5 --mode h5"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-5030420261029002",
     "@dcloudio/uni-components": "3.0.0-5030420261029002",
+    "@dcloudio/uni-h5": "3.0.0-5030420261029002",
     "@dcloudio/uni-mp-weixin": "3.0.0-5030420261029002",
     "@luma/shared": "workspace:*",
     "pinia": "^2.1.7",

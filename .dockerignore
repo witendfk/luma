@@ -19,6 +19,7 @@
 # 开发期文档与第三方参考资料，安装依赖和构建都用不到
 docs
 references
+artifacts
 
 # 离线单测与联调脚本只在开发机运行，镜像里只启动 API 与 worker。
 # 两者必须一起排除：scripts/local-smoke.ts 引用 tests/helpers，只排其一会让镜像构建时的类型检查找不到模块

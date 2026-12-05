@@ -13,7 +13,7 @@ interface MaterialJob {
 
 export function materialPreview(artifact?: MaterialArtifact): { title: string; summary: string } {
   const content = artifact?.content as { lesson?: { title?: string; sections?: Array<{ heading: string }> } } | undefined;
-  if (artifact?.type === 'summary_card') return { title: (artifact.content as { summaryCard?: { title?: string } }).summaryCard?.title || '本次学习总结', summary: '用图解留住这次想明白的知识' };
+  if (artifact?.type === 'summary_card') return { title: (artifact.content as { summaryCard?: { title?: string } }).summaryCard?.title || '本次学习总结', summary: '归纳本次考点，回看核心知识' };
   if (artifact?.type === 'lesson') return { title: content?.lesson?.title?.slice(0, 100) || '图文讲解',
     summary: content?.lesson?.sections?.map((s) => s.heading).slice(0, 3).join(' · ').slice(0, 140) || '结合图示，理解当前卡点' };
   // Never project exercise content, answers, draft bodies or private diagnostics into a chat card.

@@ -26,3 +26,7 @@ export function me(): Promise<MeInfo> {
 export function logout(): Promise<{ loggedOut: boolean }> {
   return request<{ loggedOut: boolean }>({ method: 'POST', path: '/api/auth/logout' });
 }
+
+export function webLogin(code: string): Promise<LoginResult> {
+  return request<LoginResult>({ method: 'POST', path: '/api/auth/web/login', data: { code } });
+}

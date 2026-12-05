@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { ref } from 'vue';
 import { onLoad, onUnload } from '@dcloudio/uni-app';
 import LumaIcon from '@/components/LumaIcon.vue';
@@ -12,15 +13,16 @@ onLoad((query) => {
 });
 onUnload(() => { if (/^luma_(ui_)?draft:image-view:image-/.test(storageKey)) { try { uni.removeStorageSync(storageKey); } catch { /* 会话退出时清理。 */ } } });
 function close(): void { if (getCurrentPages().length > 1) uni.navigateBack(); else uni.switchTab({ url: '/pages/home/index' }); }
+const { pageStyle } = usePageViewport();
 </script>
 <template>
-  <view class="image-viewer"><view class="viewer-header" :style="{ paddingTop: top + 'px' }"><button class="close" aria-label="关闭图片预览" @tap="close"><LumaIcon name="close" white :size="20" /></button><text class="count">{{ paths.length ? `${index + 1} / ${paths.length}` : '图片暂时不可用' }}</text></view>
+  <view class="image-viewer" :style="pageStyle"><view class="viewer-header" :style="{ paddingTop: top + 'px' }"><button class="close" aria-label="关闭图片预览" @tap="close"><LumaIcon name="close" white :size="20" /></button><text class="count">{{ paths.length ? `${index + 1} / ${paths.length}` : '图片暂时不可用' }}</text></view>
     <swiper v-if="paths.length" class="images" :current="index" @change="index = $event.detail.current"><swiper-item v-for="path in paths" :key="path"><movable-area class="image-area"><movable-view class="image-mover" direction="all" scale :scale-min="1" :scale-max="4" :scale-value="1"><image v-if="!failures.includes(path)" class="original" :src="path" mode="aspectFit" @error="failures.push(path)" /><text v-else class="expired">图片已失效，请返回更换。</text></movable-view></movable-area></swiper-item></swiper>
     <text class="hint">双指缩放{{ paths.length > 1 ? ' · 左右切换图片' : '' }}</text>
   </view>
 </template>
 <style scoped>
-.image-viewer { height:100vh; display:flex; flex-direction:column; background:#222820; color:#fbfaf5; overflow:hidden; }
+.image-viewer {  display:flex; flex-direction:column; background:#222820; color:#fbfaf5; overflow:hidden; }
 .viewer-header { position:relative; display:flex; align-items:center; min-height:96rpx; padding-left:24rpx; flex-shrink:0; }
 .close { margin:0; padding:0; border:0; background:transparent; display:flex; align-items:center; justify-content:center; width:88rpx; height:88rpx; }
 .close::after { border:0; }

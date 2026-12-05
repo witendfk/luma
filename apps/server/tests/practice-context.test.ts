@@ -112,6 +112,7 @@ test('真实SDK输入装配只附焦点题本人照片、自评和题干，不�
   replaceMethod(t, db.exercise, 'findMany', async () => []);
   replaceMethod(t, db.collectionEntry, 'findMany', async () => [{ collectionKey: 'exercise:q2' }]);
   replaceMethod(t, db.message, 'findMany', async () => []);
+  replaceMethod(t, db.practiceAttempt, 'findMany', async () => []);
   const facts = await learningData(policy, 'student', 'conversation');
   const system = await assembleSystem(policy, { kind: 'chat', planned: true, goals: [] });
   const model = new MockLanguageModelV2({ doStream: async () => ({ stream: convertArrayToReadableStream([

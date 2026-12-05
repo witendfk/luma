@@ -1,6 +1,27 @@
 # Luma Verification Evidence
 
-更新日期：2026-12-05。**本文保留验证发生时的环境、操作、结果和限制，不作为当前待办列表。** 当前能力见 [progress](progress.md)，完成标准见 [acceptance](../spec/acceptance.md)，后续任务见 [plan](plan.md)。
+更新日期：2026-12-06。**本文保留验证发生时的环境、操作、结果和限制，不作为当前待办列表。** 当前能力见 [progress](progress.md)，完成标准见 [acceptance](../spec/acceptance.md)，后续任务见 [plan](plan.md)。
+
+## 2026-12-06 H5、练习失败恢复与返回路径（feature 提交检查）
+
+- Chrome 手机尺寸375×667/440×956检查登录、首页/题集，440×956检查侧栏、归档、账号；真实 f(x)=x−6/x 首轮观察到增量正文与公式，输入区留在屏幕内。全部11页使用共享视口；真实手机键盘和浏览器地址栏尚待真机验证。
+- 同会话 cmxan09c4007gxm9sqxq0qzqn 的练习 job cmxanlfw3008txm9slse9394l：出题23.585秒且保存2题，复核14.761秒后报 MODEL_OUTPUT:invalid_material_structure；没有原始回复/字段诊断，不能断言具体错在某字段。系统要求“pass / fail”与布尔JSON契约不一致，且复核无格式修复。已统一JSON契约、添加一次共用额度内格式修复及内部原始诊断。原卡重试 cmxanvaue0091xm9slukz69y0 已成功发布 cmxanvetv0001xmojkpslhhix，只调用 practice_review 一次4.527秒，未重新出题；原失败记录保留。
+- 返回逻辑已移除“讲解→生成用对话页→练习”的额外跳页。新增导航行为测试覆盖重复追问/返回5次页面数不增长、跨材料一次回主对话、收尾恢复仅消费一次、直接链接替换、不同会话隔离。实际浏览器完整新导航往返因用户要求提交而尚未点验完，不据单测宣称全流程已通过。
+- H5 fetch SSE离线验证分块UTF-8即时输出、终态/断流/401/取消；修复浏览器getImageInfo不返回type造成选图格式拒绝，按Blob MIME/实际大小读取。选图真实上传尚未走完。H5/微信编译与三包类型检查均通过，日志见/tmp/luma-h5-build.log、/tmp/luma-h5-final-miniapp.log、/tmp/luma-navigation-type.log；全量离线369/369，见/tmp/luma-h5-final-unit.log。Compose H5配置与部署脚本语法检查通过；未构建Docker镜像、未部署公网。
+
+## 2026-12-05 通用知识笔记、参考审美与原卡恢复（0.15.5～0.15.7）
+
+- 所有知识点共用生成原则，无名称白名单或固定栏目。用户参考图只定义配色、层级、轻分格、疏密和必要图示，不定义四格模板、画布比例或文字框宽高。语义内容不含尺寸字段；程序自然换行、展开分格和双栏，保留完整内容。图示与提醒可省略，连线默认line，方向由模型显式选择。
+- 最终pnpm test 354/354（/tmp/luma-note-protocol-unit.log）、pnpm typecheck三包通过（/tmp/luma-note-protocol-type.log）；同批pnpm test:flows18/18（/tmp/luma-note-reference-flows.log）。覆盖跨考点共用设计任务、完整审计来源不改、文字公式卡、内容撑高、双栏、默认无箭头/显式方向、JSON误转义诊断、操作链完整字段路径、嵌套relationship等价适配和冲突拒绝、保存草稿恢复不调用模型。离线接线检查不证明实际审美或内容质量。
+- 微信0.15.5自然“再生成一份知识手记”因数值链5节点/3操作失败；0.15.6自然“重新生成知识手记”已发布，但完整note及图片存在JSON误转义公式，未通过展示验收。0.15.7自然“再生成一份知识手记”run cmxal2o1b0071xm9s8kkg2dbo，job cmxal2z1f0077xm9s8srfme6a两次结构提交失败（23.378秒/20.796秒），诊断panels.1.elements.3.graphic：模型将完整relationship误包在graphic中。修复仅展开等价容器，不填节点/连线、不改公式；原草稿与诊断保留。
+- 微信点击原失败卡重试后job cmxal9gv4007bxm9stg551a9z成功，发布artifact cmxal9im00001xm8cnps75qg2；原卡显示已生成并已打开。只读确认恢复任务counters为null，无新增模型调用。原失败记录保留，没有DB写入伪造成功。图片公式可见，保存草稿仍有重复、较长主格，不称参考审美全部达标或所有知识点已实测。源码已改“查看完整手记”，当前微信实例仍显示旧文案，不据源码宣称页面验证通过。证据保留于本地artifacts/final-acceptance-2026-12-05。
+
+## 2026-12-05 手记文字请求与实际内容评审（0.15.4）
+
+- 原截图会话cmxah8cei002dxm9sdo64e4ea：只读确认无LearningRoute但两道练习均summary/correct，第一题guided、第二题none；旧版两次文字请求无summary_card任务，普通回复误称练习未作答。原因是仅验证完成按钮可生成及通用上下文缺练习反馈，非学生提示词不够。
+- 实现文字knowledgeNoteRequest同次随主回复提交、服务端请求引文/当前版本/来源归属校验、快照幂等与后台生成；不创建掌握事件。普通上下文增加最新练习有效反馈及可选同知识点来源。pnpm test 348/348；pnpm test:flows 18/18（含父）；pnpm typecheck三包通过，日志/tmp/luma-note-request-{unit,flows,type}.log。只替换外部模型的流程覆盖无路线直接请求、无授权不建任务、重复同源去重、伪引用/外来来源拒绝、后续问答不取消手记、练习结果可读且无参考答案泄漏；worker授权校验与结束后预算可用亦通过。
+- 用户在微信发送“帮我生成一份知识手记”，本次run cmxajqk44005zxm9sx5ntvyt5创建job cmxajqtpt0065xm9sxacjudin（trigger=student_request），第一轮构图结构失败后修复一次，分别26.796秒/26.648秒，最终发布artifact cmxajs0w40001xmet3a1hro7h。微信图片预览已显示并只读核对完整note/source；本轮未代学生追加付费生成请求。来源证据保留于本地artifacts/final-acceptance-2026-12-05/evidence-cmxah8cei002dxm9sdo64e4ea.json。
+- 内容验收不通过：六格中前3格为核心关系/解释/概念联系，后3格仍展开原题求解、练习回推、代入验算，核心图也用原题6/12/24/48；pitfall又重复原题数值。米白/墨绿/赭黄分格审美保留，但整卡仍受具体题过程主导。生成入口修复通过不等于知识归纳通过。后续应提炼本考点通用关系，个人纠错只作重点选择依据，例题只作辅助，不把本例硬编码进运行提示。
 
 ## 2026-12-05 练习结束确认（0.15.3，提交检查）
 

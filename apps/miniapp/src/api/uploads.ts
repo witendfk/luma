@@ -3,6 +3,7 @@ import { request } from '@/utils/request';
 import { API_BASE } from '@/config';
 import { getToken, sessionVersion, clearToken } from '@/utils/token';
 import type { LocalAttachment } from '@/utils/attachments';
+import { uploadImageInfo } from '@/utils/upload-image';
 export type { UploadTicket };
 export const createUpload = (input: CreateUploadRequest) => request<UploadTicket>({ method: 'POST', path: '/api/uploads', data: input });
 export const completeUpload = (id: string, objectKey: string) => request<{ attachmentId: string }>({ method: 'POST', path: `/api/uploads/${id}/complete`, data: { objectKey } });
@@ -15,11 +16,9 @@ export async function uploadAttachments(images: LocalAttachment[], purpose: Crea
   for (const image of images) {
     current();
     if (image.remote?.scopeKey === scopeKey) { ids.push(image.remote.id); onProgress?.(ids.length, images.length); continue; }
-    const info = await new Promise<UniApp.GetImageInfoSuccessData>((resolve, reject) => uni.getImageInfo({ src: image.path, success: resolve, fail: () => reject(new Error('图片无法读取，请重新选择')) }));
-    const size = image.size ?? await new Promise<number>((resolve, reject) => uni.getFileInfo({ filePath: image.path, success: (r) => resolve(r.size), fail: () => reject(new Error('图片无法读取，请重新选择')) }));
+    const info = await uploadImageInfo(image);
     current();
-    if (!['jpg', 'jpeg', 'png', 'webp'].includes(info.type ?? '')) throw new Error('请选择 JPG、PNG 或 WebP 图片');
-    const ticket = await createUpload({ purpose, scope, format: info.type as CreateUploadRequest['format'], sizeBytes: size });
+    const ticket = await createUpload({ purpose, scope, ...info });
     current();
     // Only same-server relative URLs are allowed; never send the session credential to another host.
     if (!/^\/api\/uploads\/[^/]+\/file$/.test(ticket.url)) throw new Error('上传地址无效');

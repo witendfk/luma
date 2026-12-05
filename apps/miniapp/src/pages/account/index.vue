@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageViewport } from '@/composables/usePageViewport';
 import { useAuthStore } from '@/stores/auth';
 
 /**
@@ -31,10 +32,11 @@ function onLogout(): void {
     },
   });
 }
+const { pageStyle } = usePageViewport();
 </script>
 
 <template>
-  <view class="page">
+  <view class="page" :style="pageStyle">
     <view class="profile">
       <image class="avatar" :src="auth.avatarUrl ?? ''" mode="aspectFill" />
       <view class="name">{{ auth.nickname ?? '未设置昵称' }}</view>
@@ -50,7 +52,7 @@ function onLogout(): void {
 
 <style scoped lang="scss">
 .page {
-  min-height: 100vh;
+  overflow-y: auto;
   padding: 48rpx 40rpx;
   background: #f8f7f2;
 }
