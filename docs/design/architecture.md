@@ -47,7 +47,7 @@ App 监听 visualViewport 的 resize/scroll 及窗口 resize/pageshow，在根�
 
 ### 1.2 演示服务器发布
 
-GitHub 托管运行器负责回归和 linux/amd64 镜像构建，使用专用部署账号通过校验主机公钥的 SSH 上传发布包；服务器只运行 Compose，不在服务器构建。CI 检查 `feature`/`main` 与 PR，CD 只允许 `feature` 且需显式启用仓库发布变量，使用 `demo` 环境。部署私钥存 Actions Secrets，模型/数据库/体验码只存服务器私有 `.env`；不使用腾讯云账号密码。
+GitHub 托管运行器负责回归和 linux/amd64 镜像构建，使用专用部署账号通过校验主机公钥的 SSH 下发临时下载地址，由服务器HTTPS拉取Actions发布产物；服务器只运行 Compose，不在服务器构建。CI 检查 `feature`/`main` 与 PR，CD 只允许 `feature` 且需显式启用仓库发布变量，使用 `demo` 环境。部署私钥存 Actions Secrets，模型/数据库/体验码只存服务器私有 `.env`；不使用腾讯云账号密码。
 
 单机 Compose 运行 nginx H5、API、worker 和 PostgreSQL；仅 H5 入口映射公网端口，API/worker 共用图片持久卷。发布按 commit 固定应用镜像，传输包包括数据库镜像以减少服务器镜像源网络依赖。部署锁、文件校验、迁移前备份及 API/代理健康检查控制版本切换；失败可恢复旧应用镜像，不自动回退数据库，迁移须向后兼容。不清理学生记录或已有站点。操作见 [部署说明](../../deploy/experience/README.md)，真实完成状态只在 delivery 中维护。
 

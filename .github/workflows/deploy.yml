@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: luma-${{ github.workflow }}-${{ github.ref }}
@@ -96,8 +97,18 @@ jobs:
           cp deploy/experience/runtime.yml deploy/experience/release.sh release/
           printf '%s\n' "$GITHUB_SHA" > release/version
           (cd release && sha256sum images.tar.gz runtime.yml release.sh version > SHA256SUMS)
-      - name: Upload and deploy
+      - name: Store release package
+        id: package
+        uses: actions/upload-artifact@v4
+        with:
+          name: luma-${{ github.sha }}
+          path: release/
+          compression-level: 0
+          retention-days: 2
+      - name: Download and deploy
         env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.package.outputs.artifact-id }}
           DEPLOY_HOST: ${{ secrets.LUMA_DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.LUMA_DEPLOY_USER }}
           DEPLOY_KEY: ${{ secrets.LUMA_DEPLOY_SSH_KEY }}
@@ -115,6 +126,12 @@ jobs:
           remote="$DEPLOY_USER@$DEPLOY_HOST"
           target="/opt/luma/incoming/$GITHUB_SHA"
           ssh_args=(-i "$HOME/.ssh/luma_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
-          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "mkdir -p '$target'"
-          scp "${ssh_args[@]}" -P "$DEPLOY_PORT" release/* "$remote:$target/"
-          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "cd '$target' && sha256sum -c SHA256SUMS && bash release.sh"
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            --dump-header "$RUNNER_TEMP/artifact.headers" --output /dev/null \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip"
+          download_url=$(awk 'tolower($1)=="location:" {sub(/\r$/,"",$2); print $2}' "$RUNNER_TEMP/artifact.headers")
+          [[ "$download_url" == https://* ]]
+          echo "::add-mask::$download_url"
+          ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "mkdir -p '$target' && cat > '$target/download.sh'" < deploy/experience/download.sh
+          printf '%s\n' "$download_url" | ssh "${ssh_args[@]}" -p "$DEPLOY_PORT" "$remote" "bash '$target/download.sh'"

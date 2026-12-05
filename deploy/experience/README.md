@@ -4,7 +4,7 @@
 
 工作流为 `.github/workflows/deploy.yml`。`feature`/`main` 推送和 PR 执行发布脚本回归、数据库迁移、教学流程测试、类型检查及 H5/微信构建；只有 `feature` 的检查通过且仓库变量 `LUMA_DEPLOY_ENABLED=true`，才发布到 `demo` 环境。配置完成后，日常只需向 `feature` 推送代码；也可在 Actions 页面选择该分支手动运行。
 
-GitHub 托管运行器构建 linux/amd64 镜像，将 API/worker、H5 和 PostgreSQL 镜像一起压缩传输。API镜像及CI安装Noto中文字体，避免服务器缺字；历史文字排版测试不依赖macOS专属字高。服务器不安装 Node/pnpm、不拉取源码，也不依赖临时访问 Docker Hub。首次构建和上传较慢，后续构建使用 GitHub 缓存；上传仍是完整镜像包。
+GitHub 托管运行器构建 linux/amd64 镜像，将 API/worker、H5 和 PostgreSQL 镜像一起压缩成 Actions 产物，保留两天；SSH只发送小型下载脚本和临时签名URL，由服务器通过HTTPS拉取，不依赖GitHub到国内服务器的单路SSH大文件上传。API镜像及CI安装Noto中文字体，避免服务器缺字；历史文字排版测试不依赖macOS专属字高。服务器不安装 Node/pnpm、不拉取源码，也不依赖临时访问 Docker Hub。首次构建和上传较慢，后续构建使用 GitHub 缓存；上传仍是完整镜像包。
 
 仓库 Actions Secrets：
 
@@ -19,7 +19,7 @@ SSH 端口默认 22，可用仓库变量 `LUMA_DEPLOY_PORT` 修改。部署账�
 
 服务器首次准备：将运行配置放在 `/opt/luma/.env`（账号私有，权限 600），内容参考本目录 `.env.example`；填写独立数据库密码、学生体验码及实际模型配置，移除开发电脑的 localhost 代理。放行 H5 端口，默认 8080，保留已有站点。准备完成后再启用发布变量。
 
-每次发布上传到 `/opt/luma/incoming/<commit>`，校验 SHA256、加部署锁、导入镜像、等待数据库、备份、执行 `prisma migrate deploy`，然后启动 API/worker/web 并检查 API 的数据库状态和 nginx 代理。通过后才更新 `/opt/luma/current-version` 和 `current` 链接；成功后删除本次传输包。数据库和图片使用持久卷，和手动部署共用 `luma-experience` 项目名，切换方式前应先核对实际卷归属。
+服务器需curl、Python3及flock（OpenCloudOS已具备）。每次发布下载到 `/opt/luma/incoming/<commit>`，校验 SHA256、加部署锁、导入镜像、等待数据库、备份、执行 `prisma migrate deploy`，然后启动 API/worker/web 并检查 API 的数据库状态和 nginx 代理。通过后才更新 `/opt/luma/current-version` 和 `current` 链接；成功后删除本次传输包。数据库和图片使用持久卷，和手动部署共用 `luma-experience` 项目名，切换方式前应先核对实际卷归属。
 
 迁移失败不替换应用；启动或代理检查失败时，有旧版本才自动恢复旧应用镜像。**不自动回滚数据库**，迁移必须兼容旧应用。备份位于 `/opt/luma/backups/<commit>.dump`，恢复需人工核对；禁止 `down -v`、重置数据库或为恢复演示删除学生记录。服务器保留旧镜像和备份，磁盘不足时先核对当前/回退版本，再人工清理，不自动全局 prune。
 
